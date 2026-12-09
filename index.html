@@ -195,9 +195,12 @@
     </section>
 
     <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
-      <div class="flex items-center justify-between">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 class="font-semibold text-base">Wyniki analizy</h2>
-        <span id="resultSummary" class="text-xs text-slate-500">Brak danych do wyświetlenia</span>
+        <div class="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+          <span id="possibleCountSummary" class="font-semibold text-emerald-700">Możliwe kompozycje: 0</span>
+          <span id="resultSummary" class="text-slate-500">Brak danych do wyświetlenia</span>
+        </div>
       </div>
       <div class="overflow-x-auto">
         <table class="w-full text-left border-collapse text-sm">
@@ -206,13 +209,14 @@
               <th class="py-3 px-3">Numer SPI</th>
               <th class="py-3 px-3">Tytuł</th>
               <th class="py-3 px-3">MH-ID</th>
+              <th class="py-3 px-3">Wybrane możliwe</th>
+              <th class="py-3 px-3">Wybrane niemożliwe</th>
               <th class="py-3 px-3">Możliwe kompozycje</th>
-              <th class="py-3 px-3">Wybrane kompozycje</th>
             </tr>
           </thead>
           <tbody id="resultsBody" class="divide-y divide-slate-100">
             <tr>
-              <td colspan="5" class="py-8 text-center text-slate-400">
+              <td colspan="6" class="py-8 text-center text-slate-400">
                 Wczytaj pliki lub kliknij „Załaduj dane testowe”, aby zobaczyć wynik.
               </td>
             </tr>
@@ -706,17 +710,21 @@
     function renderResults() {
       const tbody = document.getElementById('resultsBody');
       const summary = document.getElementById('resultSummary');
+      const possibleCountSummary = document.getElementById('possibleCountSummary');
       const btnExport = document.getElementById('btnExport');
 
       if (!state.checkList.length) {
-        tbody.innerHTML = '<tr><td colspan="5" class="py-8 text-center text-slate-400">Wczytaj Arkusz 2 (Lista do sprawdzenia).</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="6" class="py-8 text-center text-slate-400">Wczytaj Arkusz 2 (Lista do sprawdzenia).</td></tr>';
+        possibleCountSummary.textContent = 'Możliwe kompozycje: 0';
         summary.textContent = 'Brak danych do wyświetlenia';
         state.lastExportRows = [];
         btnExport.disabled = true;
         return;
       }
 
+      let totalPossibleInstances = 0;
       const exportRows = [];
+
       const htmlRows = state.checkList.map(row => {
         const cat = findCatalogMatch(row);
         const spi = row.spi || cat?.spi || '-';
@@ -728,16 +736,18 @@
             'Numer SPI': spi,
             'Tytuł': title,
             'MH-ID': mh,
-            'Możliwe kompozycje': '',
-            'Wybrane kompozycje': 'Brak w katalogu'
+            'Wybrane możliwe': '',
+            'Wybrane niemożliwe': 'Brak w katalogu',
+            'Możliwe kompozycje': ''
           });
           return `
             <tr>
               <td class="py-3 px-3 font-mono font-medium">${escapeHtml(spi)}</td>
               <td class="py-3 px-3">${escapeHtml(title)}</td>
               <td class="py-3 px-3 font-mono">${escapeHtml(mh)}</td>
-              <td class="py-3 px-3 text-slate-400">-</td>
+              <td class="py-3 px-3 text-slate-400 text-xs">Brak</td>
               <td class="py-3 px-3"><span class="inline-block px-2.5 py-1 rounded-md text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200">Brak w katalogu</span></td>
+              <td class="py-3 px-3 text-slate-400 text-xs">Brak</td>
             </tr>
           `;
         }
@@ -745,50 +755,56 @@
         const audioInfo = getAvailableCodes(cat.audioTokens, 'audio');
         const subInfo = getAvailableCodes(cat.subTokens, 'subs');
 
-        const possibleComps = state.compositions
+        // Wszystkie możliwe kompozycje ze zdefiniowanych w Arkuszu 3, niezależnie od zaznaczenia
+        const allPossibleComps = state.compositions
           .filter(c => checkComposition(c, audioInfo, subInfo).ok)
           .map(c => c.name);
 
-        const possibleHtml = possibleComps.length
-          ? `<div class="flex flex-wrap gap-1.5">${possibleComps.map(name => renderCompPill(name, true)).join('')}</div>`
-          : '<span class="text-slate-400 text-xs">Brak</span>';
+        totalPossibleInstances += allPossibleComps.length;
 
         const chosenList = Array.from(state.selectedComps);
-        let chosenHtml = '';
-        const availableParts = [];
-        const missingParts = [];
-        const availablePills = [];
-        const missingPills = [];
+        const selectedPossibleNames = [];
+        const selectedImpossibleParts = [];
+        const selectedImpossiblePills = [];
 
-        if (!chosenList.length) {
-          chosenHtml = '<span class="text-slate-400 text-xs">Nie zaznaczono kompozycji</span>';
-        } else {
+        if (chosenList.length) {
           chosenList.forEach(compName => {
             const comp = state.compositions.find(c => c.name === compName);
             if (!comp) return;
             const res = checkComposition(comp, audioInfo, subInfo);
             if (res.ok) {
-              availablePills.push(renderCompPill(comp.name, true));
-              availableParts.push(comp.name);
+              selectedPossibleNames.push(comp.name);
             } else {
               const reasonText = formatMissingSimple(res);
-              missingPills.push(renderCompPill(comp.name, false, reasonText));
-              missingParts.push(`${comp.name} - ${reasonText}`);
+              selectedImpossiblePills.push(renderCompPill(comp.name, false, reasonText));
+              selectedImpossibleParts.push(`${comp.name} - ${reasonText}`);
             }
           });
-          chosenHtml = `<div class="flex flex-wrap gap-1.5">${[...availablePills, ...missingPills].join('')}</div>`;
         }
 
-        const exportSelectedText = !chosenList.length
-          ? 'Nie wybrano kompozycji'
-          : [...availableParts, ...missingParts].join(' | ');
+        const selectedPossibleHtml = !chosenList.length
+          ? '<span class="text-slate-400 text-xs">Nie zaznaczono kompozycji</span>'
+          : (selectedPossibleNames.length
+              ? `<div class="flex flex-wrap gap-1.5">${selectedPossibleNames.map(name => renderCompPill(name, true)).join('')}</div>`
+              : '<span class="text-slate-400 text-xs">Brak</span>');
+
+        const selectedImpossibleHtml = !chosenList.length
+          ? '<span class="text-slate-400 text-xs">Nie zaznaczono kompozycji</span>'
+          : (selectedImpossiblePills.length
+              ? `<div class="flex flex-wrap gap-1.5">${selectedImpossiblePills.join('')}</div>`
+              : '<span class="text-slate-400 text-xs">Brak</span>');
+
+        const allPossibleHtml = allPossibleComps.length
+          ? `<div class="flex flex-wrap gap-1.5">${allPossibleComps.map(name => renderCompPill(name, true)).join('')}</div>`
+          : '<span class="text-slate-400 text-xs">Brak</span>';
 
         exportRows.push({
           'Numer SPI': spi,
           'Tytuł': title,
           'MH-ID': mh,
-          'Możliwe kompozycje': possibleComps.join(', '),
-          'Wybrane kompozycje': exportSelectedText
+          'Wybrane możliwe': !chosenList.length ? 'Nie wybrano kompozycji' : selectedPossibleNames.join(', '),
+          'Wybrane niemożliwe': !chosenList.length ? 'Nie wybrano kompozycji' : selectedImpossibleParts.join(' | '),
+          'Możliwe kompozycje': allPossibleComps.join(', ')
         });
 
         return `
@@ -796,13 +812,15 @@
             <td class="py-3 px-3 font-mono font-medium">${escapeHtml(spi)}</td>
             <td class="py-3 px-3">${escapeHtml(title)}</td>
             <td class="py-3 px-3 font-mono">${escapeHtml(mh)}</td>
-            <td class="py-3 px-3">${possibleHtml}</td>
-            <td class="py-3 px-3">${chosenHtml}</td>
+            <td class="py-3 px-3">${selectedPossibleHtml}</td>
+            <td class="py-3 px-3">${selectedImpossibleHtml}</td>
+            <td class="py-3 px-3">${allPossibleHtml}</td>
           </tr>
         `;
       });
 
       tbody.innerHTML = htmlRows.join('');
+      possibleCountSummary.textContent = `Możliwe kompozycje: ${totalPossibleInstances}`;
       summary.textContent = `Sprawdzono pozycji: ${state.checkList.length} | Wybrano kompozycji: ${state.selectedComps.size}`;
       state.lastExportRows = exportRows;
       btnExport.disabled = exportRows.length === 0;
