@@ -107,6 +107,26 @@
     .divide-y > * + * { border-top: 1px solid #f1f5f9; }
     button { cursor: pointer; }
     button:disabled { opacity: 0.4; cursor: not-allowed; }
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 6px;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: #4f46e5;
+      transition: width 0.12s linear;
+    }
+    .progress-fill.done {
+      background: #059669;
+    }
+    .progress-fill.error {
+      background: #e11d48;
+    }
   </style>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 </head>
@@ -133,6 +153,9 @@
         <p class="text-xs text-slate-500">A: Numer SPI (np. SPI123456), B: Tytuł, C: MH-ID (np. 123456_1), D: Audio ISO, E: Napisy ISO</p>
         <input id="fileCatalog" type="file" accept=".xlsx,.xls,.xlsm,.csv,.txt,.tsv" class="block w-full text-xs text-slate-600" />
         <div id="statusCatalog" class="text-xs text-slate-500 pt-1">Nie wczytano</div>
+        <div id="progressWrapCatalog" class="progress-track" style="display:none;">
+          <div id="progressBarCatalog" class="progress-fill"></div>
+        </div>
       </div>
 
       <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-2">
@@ -141,6 +164,9 @@
         <p class="text-xs text-slate-500">A: Numer SPI, B: Tytuł filmu, C: MH-ID</p>
         <input id="fileCheck" type="file" accept=".xlsx,.xls,.xlsm,.csv,.txt,.tsv" class="block w-full text-xs text-slate-600" />
         <div id="statusCheck" class="text-xs text-slate-500 pt-1">Nie wczytano</div>
+        <div id="progressWrapCheck" class="progress-track" style="display:none;">
+          <div id="progressBarCheck" class="progress-fill"></div>
+        </div>
       </div>
 
       <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-2">
@@ -149,6 +175,9 @@
         <p class="text-xs text-slate-500">A: Nazwa kompozycji, B: Wymagane Audio ISO (puste = brak wymogu), C: Wymagane Napisy ISO</p>
         <input id="fileComps" type="file" accept=".xlsx,.xls,.xlsm,.csv,.txt,.tsv" class="block w-full text-xs text-slate-600" />
         <div id="statusComps" class="text-xs text-slate-500 pt-1">Nie wczytano</div>
+        <div id="progressWrapComps" class="progress-track" style="display:none;">
+          <div id="progressBarComps" class="progress-fill"></div>
+        </div>
       </div>
     </section>
 
@@ -196,6 +225,9 @@
           <span id="resultSummary" class="text-slate-500">Brak danych do wyświetlenia</span>
         </div>
       </div>
+      <div id="resultsProgressWrap" class="progress-track" style="display:none;">
+        <div id="resultsProgressBar" class="progress-fill"></div>
+      </div>
       <div class="overflow-x-auto">
         <table class="w-full text-left border-collapse text-sm">
           <thead>
@@ -227,14 +259,50 @@
       { key: 'holandia', label: 'Holandia', codes: ['DO', 'DR'] }
     ];
 
+    const CHUNK_SIZE = 2500;
+
     const state = {
       catalog: [],
+      catalogBySpiMh: new Map(),
+      catalogBySpi: new Map(),
+      catalogByTitle: new Map(),
       checkList: [],
       compositions: [],
       selectedComps: new Set(),
       allowedTags: { audio: {}, subs: {} },
-      lastExportRows: []
+      lastExportRows: [],
+      renderJobId: 0
     };
+
+    function setProgress(slot, percent, mode = 'active') {
+      const map = {
+        catalog: { wrap: 'progressWrapCatalog', bar: 'progressBarCatalog' },
+        check: { wrap: 'progressWrapCheck', bar: 'progressBarCheck' },
+        comps: { wrap: 'progressWrapComps', bar: 'progressBarComps' },
+        results: { wrap: 'resultsProgressWrap', bar: 'resultsProgressBar' }
+      };
+      const cfg = map[slot];
+      if (!cfg) return;
+      const wrap = document.getElementById(cfg.wrap);
+      const bar = document.getElementById(cfg.bar);
+      if (!wrap || !bar) return;
+
+      if (percent === null) {
+        wrap.style.display = 'none';
+        bar.style.width = '0%';
+        bar.className = 'progress-fill';
+        return;
+      }
+
+      wrap.style.display = 'block';
+      const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+      bar.style.width = clamped + '%';
+      bar.className = 'progress-fill' + (mode === 'done' ? ' done' : mode === 'error' ? ' error' : '');
+    }
+
+    function nextTick() {
+      return new Promise(resolve => setTimeout(resolve, 0));
+    }
 
     function escapeHtml(str) {
       return String(str ?? '')
@@ -270,40 +338,48 @@
     }
 
     function detectDelimiter(text) {
-      const firstLines = text.split(/\r?\n/).filter(l => l.trim() !== '').slice(0, 5);
+      const lines = text.split(/\r?\n/);
+      const sample = [];
+      for (let i = 0; i < lines.length && sample.length < 5; i++) {
+        if (lines[i].trim() !== '') sample.push(lines[i]);
+      }
       const candidates = [';', ',', '\t'];
       let best = ';';
       let bestScore = -1;
 
-      candidates.forEach(delim => {
-        const counts = firstLines.map(line => {
+      for (let d = 0; d < candidates.length; d++) {
+        const delim = candidates[d];
+        let total = 0;
+        for (let i = 0; i < sample.length; i++) {
+          const line = sample[i];
           let inQuotes = false;
           let count = 0;
-          for (let i = 0; i < line.length; i++) {
-            const ch = line[i];
+          for (let j = 0; j < line.length; j++) {
+            const ch = line[j];
             if (ch === '"') inQuotes = !inQuotes;
             else if (ch === delim && !inQuotes) count++;
           }
-          return count;
-        });
-        const avg = counts.length ? counts.reduce((a, b) => a + b, 0) / counts.length : 0;
+          total += count;
+        }
+        const avg = sample.length ? total / sample.length : 0;
         if (avg > bestScore) {
           bestScore = avg;
           best = delim;
         }
-      });
+      }
       return best;
     }
 
-    function parseDelimitedText(text) {
+    async function parseDelimitedTextAsync(text, onProgress) {
       const cleanText = text.replace(/^\uFEFF/, '');
       const delimiter = detectDelimiter(cleanText);
       const rows = [];
       let row = [];
       let field = '';
       let inQuotes = false;
+      const len = cleanText.length;
 
-      for (let i = 0; i < cleanText.length; i++) {
+      for (let i = 0; i < len; i++) {
         const ch = cleanText[i];
         const next = cleanText[i + 1];
 
@@ -326,47 +402,59 @@
         } else {
           field += ch;
         }
+
+        if (i > 0 && i % 250000 === 0 && onProgress) {
+          onProgress((i / len) * 60);
+          await nextTick();
+        }
       }
+
       if (field.length > 0 || row.length > 0) {
         row.push(field.trim());
         if (row.some(c => c !== '')) rows.push(row);
       }
+
       return rows;
     }
 
-    function filterHeaderAndEmpty(rows) {
-      return rows.filter((r, idx) => {
-        if (!Array.isArray(r) || !r.some(cell => String(cell ?? '').trim() !== '')) return false;
-        if (idx === 0) {
-          const first = String(r[0] ?? '').trim().toLowerCase();
-          const second = String(r[1] ?? '').trim().toLowerCase();
-          const headerWords = [
-            'spi', 'numer spi', 'nr spi', 'id', 'numer filmu', 'film id',
-            'kompozycja', 'nazwa kompozycji', 'composition', 'tytuł', 'tytul'
-          ];
-          if (headerWords.includes(first) || (first === '' && headerWords.includes(second))) {
-            return false;
-          }
-        }
-        return true;
-      });
+    function isHeaderRow(r) {
+      if (!Array.isArray(r) || !r.some(cell => String(cell ?? '').trim() !== '')) return true;
+      const first = String(r[0] ?? '').trim().toLowerCase();
+      const second = String(r[1] ?? '').trim().toLowerCase();
+      const headerWords = [
+        'spi', 'numer spi', 'nr spi', 'id', 'numer filmu', 'film id',
+        'kompozycja', 'nazwa kompozycji', 'composition', 'tytuł', 'tytul'
+      ];
+      return headerWords.includes(first) || (first === '' && headerWords.includes(second));
     }
 
-    function readSheetFile(file, statusId, onSuccess) {
+    async function readSheetFile(file, slot, statusId, onSuccess) {
       const statusEl = document.getElementById(statusId);
-      statusEl.className = 'text-xs text-slate-500 pt-1';
-      statusEl.textContent = `Wczytywanie: ${file.name}...`;
+      statusEl.className = 'text-xs text-indigo-700 font-medium pt-1';
+      statusEl.textContent = `0% — Otwieranie pliku ${file.name}...`;
+      setProgress(slot, 2, 'active');
 
       const isCsvLike = /\.(csv|txt|tsv)$/i.test(file.name);
 
       if (isCsvLike || typeof XLSX === 'undefined') {
         const reader = new FileReader();
-        reader.onload = e => {
+        reader.onprogress = e => {
+          if (e.lengthComputable && e.total > 0) {
+            const pct = Math.min(25, (e.loaded / e.total) * 25);
+            setProgress(slot, pct, 'active');
+            statusEl.textContent = `${Math.round(pct)}% — Czytanie pliku ${file.name}...`;
+          }
+        };
+        reader.onload = async e => {
           try {
-            const rawRows = parseDelimitedText(String(e.target.result || ''));
-            const cleanRows = filterHeaderAndEmpty(rawRows);
-            onSuccess(cleanRows, file.name);
+            const rawRows = await parseDelimitedTextAsync(String(e.target.result || ''), pct => {
+              const totalPct = 25 + pct;
+              setProgress(slot, totalPct, 'active');
+              statusEl.textContent = `${Math.round(totalPct)}% — Parsowanie wierszy (${file.name})...`;
+            });
+            await onSuccess(rawRows, file.name, '', slot, statusEl);
           } catch (err) {
+            setProgress(slot, 100, 'error');
             statusEl.className = 'text-xs text-rose-600 font-medium pt-1';
             statusEl.textContent = `Błąd wczytywania ${file.name}: ${err.message}`;
           }
@@ -376,16 +464,32 @@
       }
 
       const reader = new FileReader();
-      reader.onload = e => {
+      reader.onprogress = e => {
+        if (e.lengthComputable && e.total > 0) {
+          const pct = Math.min(35, (e.loaded / e.total) * 35);
+          setProgress(slot, pct, 'active');
+          statusEl.textContent = `${Math.round(pct)}% — Czytanie pliku Excel ${file.name}...`;
+        }
+      };
+      reader.onload = async e => {
         try {
+          setProgress(slot, 40, 'active');
+          statusEl.textContent = `40% — Rozpakowywanie arkusza (${file.name})...`;
+          await nextTick();
+
           const data = new Uint8Array(e.target.result);
-          const wb = XLSX.read(data, { type: 'array' });
+          const wb = XLSX.read(data, { type: 'array', dense: true });
           const firstSheet = wb.SheetNames[0];
           const ws = wb.Sheets[firstSheet];
-          const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
-          const cleanRows = filterHeaderAndEmpty(rows);
-          onSuccess(cleanRows, file.name, firstSheet ? ` [${firstSheet}]` : '');
+
+          setProgress(slot, 65, 'active');
+          statusEl.textContent = `65% — Odczyt komórek z arkusza ${firstSheet || ''}...`;
+          await nextTick();
+
+          const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+          await onSuccess(rows, file.name, firstSheet ? ` [${firstSheet}]` : '', slot, statusEl);
         } catch (err) {
+          setProgress(slot, 100, 'error');
           statusEl.className = 'text-xs text-rose-600 font-medium pt-1';
           statusEl.textContent = `Błąd wczytywania ${file.name}: ${err.message}`;
         }
@@ -393,14 +497,42 @@
       reader.readAsArrayBuffer(file);
     }
 
+    function rebuildCatalogIndex() {
+      state.catalogBySpiMh = new Map();
+      state.catalogBySpi = new Map();
+      state.catalogByTitle = new Map();
+
+      for (let i = 0; i < state.catalog.length; i++) {
+        const c = state.catalog[i];
+        const spi = c.spi.trim().toUpperCase();
+        const mh = c.mh.trim();
+        const title = c.title.trim().toLowerCase();
+
+        if (spi && mh && !state.catalogBySpiMh.has(`${spi}||${mh}`)) {
+          state.catalogBySpiMh.set(`${spi}||${mh}`, c);
+        }
+        if (spi && !state.catalogBySpi.has(spi)) {
+          state.catalogBySpi.set(spi, c);
+        }
+        if (title && !state.catalogByTitle.has(title)) {
+          state.catalogByTitle.set(title, c);
+        }
+      }
+    }
+
     function detectTags() {
       const foundAudio = new Set();
       const foundSubs = new Set();
 
-      state.catalog.forEach(item => {
-        item.audioTokens.forEach(t => { if (t.tag) foundAudio.add(t.tag); });
-        item.subTokens.forEach(t => { if (t.tag) foundSubs.add(t.tag); });
-      });
+      for (let i = 0; i < state.catalog.length; i++) {
+        const item = state.catalog[i];
+        for (let j = 0; j < item.audioTokens.length; j++) {
+          if (item.audioTokens[j].tag) foundAudio.add(item.audioTokens[j].tag);
+        }
+        for (let j = 0; j < item.subTokens.length; j++) {
+          if (item.subTokens[j].tag) foundSubs.add(item.subTokens[j].tag);
+        }
+      }
 
       foundAudio.forEach(tag => {
         if (!(tag in state.allowedTags.audio)) {
@@ -449,10 +581,15 @@
 
       const audioSet = new Set();
       const subsSet = new Set();
-      state.catalog.forEach(item => {
-        item.audioTokens.forEach(t => { if (t.tag) audioSet.add(t.tag); });
-        item.subTokens.forEach(t => { if (t.tag) subsSet.add(t.tag); });
-      });
+      for (let i = 0; i < state.catalog.length; i++) {
+        const item = state.catalog[i];
+        for (let j = 0; j < item.audioTokens.length; j++) {
+          if (item.audioTokens[j].tag) audioSet.add(item.audioTokens[j].tag);
+        }
+        for (let j = 0; j < item.subTokens.length; j++) {
+          if (item.subTokens[j].tag) subsSet.add(item.subTokens[j].tag);
+        }
+      }
 
       renderGroup('audioTagsList', 'audio', audioSet);
       renderGroup('subTagsList', 'subs', subsSet);
@@ -580,11 +717,12 @@
 
     function getAvailableCodes(tokens, type) {
       const activeCodes = new Set();
-      tokens.forEach(t => {
+      for (let i = 0; i < tokens.length; i++) {
+        const t = tokens[i];
         if (!t.tag || state.allowedTags[type][t.tag]) {
           activeCodes.add(t.code);
         }
-      });
+      }
       return activeCodes;
     }
 
@@ -617,27 +755,27 @@
       const mh = (row.mh || '').trim();
       const title = (row.title || '').trim().toLowerCase();
 
-      if (spi && mh) {
-        const exact = state.catalog.find(c => c.spi.toUpperCase() === spi && c.mh === mh);
-        if (exact) return exact;
+      if (spi && mh && state.catalogBySpiMh.has(`${spi}||${mh}`)) {
+        return state.catalogBySpiMh.get(`${spi}||${mh}`);
       }
-      if (spi) {
-        const bySpi = state.catalog.find(c => c.spi.toUpperCase() === spi);
-        if (bySpi) return bySpi;
+      if (spi && state.catalogBySpi.has(spi)) {
+        return state.catalogBySpi.get(spi);
       }
-      if (title) {
-        return state.catalog.find(c => c.title.toLowerCase() === title) || null;
+      if (title && state.catalogByTitle.has(title)) {
+        return state.catalogByTitle.get(title);
       }
       return null;
     }
 
-    function renderResults() {
+    async function renderResults() {
+      const jobId = ++state.renderJobId;
       const tbody = document.getElementById('resultsBody');
       const summary = document.getElementById('resultSummary');
       const possibleCountSummary = document.getElementById('possibleCountSummary');
       const btnExport = document.getElementById('btnExport');
 
       if (!state.checkList.length) {
+        setProgress('results', null);
         tbody.innerHTML = '<tr><td colspan="6" class="py-8 text-center text-slate-400">Wczytaj Arkusz 2 (Lista do sprawdzenia).</td></tr>';
         possibleCountSummary.textContent = 'Możliwe kompozycje: 0';
         summary.textContent = 'Brak danych do wyświetlenia';
@@ -646,105 +784,130 @@
         return;
       }
 
+      const total = state.checkList.length;
       let totalPossibleInstances = 0;
-      const exportRows = [];
+      const exportRows = new Array(total);
+      const htmlRows = new Array(total);
+      const chosenList = Array.from(state.selectedComps);
 
-      const htmlRows = state.checkList.map(row => {
-        const cat = findCatalogMatch(row);
-        const spi = row.spi || cat?.spi || '-';
-        const title = row.title || cat?.title || '-';
-        const mh = row.mh || cat?.mh || '-';
+      setProgress('results', 0, 'active');
+      summary.textContent = `Przetwarzanie wyników: 0 / ${total} (0%)...`;
 
-        if (!cat) {
-          exportRows.push({
+      for (let start = 0; start < total; start += CHUNK_SIZE) {
+        if (jobId !== state.renderJobId) return;
+        const end = Math.min(total, start + CHUNK_SIZE);
+
+        for (let i = start; i < end; i++) {
+          const row = state.checkList[i];
+          const cat = findCatalogMatch(row);
+          const spi = row.spi || cat?.spi || '-';
+          const title = row.title || cat?.title || '-';
+          const mh = row.mh || cat?.mh || '-';
+
+          if (!cat) {
+            exportRows[i] = {
+              'Numer SPI': spi,
+              'Tytuł': title,
+              'MH-ID': mh,
+              'Wybrane możliwe': '',
+              'Wybrane niemożliwe': 'Brak w katalogu',
+              'Możliwe kompozycje': ''
+            };
+            htmlRows[i] = `
+              <tr>
+                <td class="py-3 px-3 font-mono font-medium">${escapeHtml(spi)}</td>
+                <td class="py-3 px-3">${escapeHtml(title)}</td>
+                <td class="py-3 px-3 font-mono">${escapeHtml(mh)}</td>
+                <td class="py-3 px-3 text-slate-400 text-xs">Brak</td>
+                <td class="py-3 px-3"><span class="inline-block px-2.5 py-1 rounded-md text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200">Brak w katalogu</span></td>
+                <td class="py-3 px-3 text-slate-400 text-xs">Brak</td>
+              </tr>
+            `;
+            continue;
+          }
+
+          const activeAudio = getAvailableCodes(cat.audioTokens, 'audio');
+          const activeSubs = getAvailableCodes(cat.subTokens, 'subs');
+
+          const allPossibleComps = [];
+          for (let cIdx = 0; cIdx < state.compositions.length; cIdx++) {
+            const comp = state.compositions[cIdx];
+            if (checkComposition(comp, activeAudio, activeSubs).ok) {
+              allPossibleComps.push(comp.name);
+            }
+          }
+
+          totalPossibleInstances += allPossibleComps.length;
+
+          const selectedPossibleNames = [];
+          const selectedImpossibleParts = [];
+          const selectedImpossiblePills = [];
+
+          for (let sIdx = 0; sIdx < chosenList.length; sIdx++) {
+            const compName = chosenList[sIdx];
+            const comp = state.compositions.find(c => c.name === compName);
+            if (!comp) continue;
+            const res = checkComposition(comp, activeAudio, activeSubs);
+            if (res.ok) {
+              selectedPossibleNames.push(comp.name);
+            } else {
+              const reasonText = formatMissingSimple(res);
+              selectedImpossiblePills.push(renderCompPill(comp.name, false, reasonText));
+              selectedImpossibleParts.push(`${comp.name} - ${reasonText}`);
+            }
+          }
+
+          const selectedPossibleHtml = !chosenList.length
+            ? '<span class="text-slate-400 text-xs">Nie zaznaczono kompozycji</span>'
+            : (selectedPossibleNames.length
+                ? `<div class="flex flex-wrap gap-1.5">${selectedPossibleNames.map(name => renderCompPill(name, true)).join('')}</div>`
+                : '<span class="text-slate-400 text-xs">Brak</span>');
+
+          const selectedImpossibleHtml = !chosenList.length
+            ? '<span class="text-slate-400 text-xs">Nie zaznaczono kompozycji</span>'
+            : (selectedImpossiblePills.length
+                ? `<div class="flex flex-wrap gap-1.5">${selectedImpossiblePills.join('')}</div>`
+                : '<span class="text-slate-400 text-xs">Brak</span>');
+
+          const allPossibleHtml = allPossibleComps.length
+            ? `<div class="flex flex-wrap gap-1.5">${allPossibleComps.map(name => renderCompPill(name, true)).join('')}</div>`
+            : '<span class="text-slate-400 text-xs">Brak</span>';
+
+          exportRows[i] = {
             'Numer SPI': spi,
             'Tytuł': title,
             'MH-ID': mh,
-            'Wybrane możliwe': '',
-            'Wybrane niemożliwe': 'Brak w katalogu',
-            'Możliwe kompozycje': ''
-          });
-          return `
+            'Wybrane możliwe': !chosenList.length ? 'Nie wybrano kompozycji' : selectedPossibleNames.join(', '),
+            'Wybrane niemożliwe': !chosenList.length ? 'Nie wybrano kompozycji' : selectedImpossibleParts.join(' | '),
+            'Możliwe kompozycje': allPossibleComps.join(', ')
+          };
+
+          htmlRows[i] = `
             <tr>
               <td class="py-3 px-3 font-mono font-medium">${escapeHtml(spi)}</td>
               <td class="py-3 px-3">${escapeHtml(title)}</td>
               <td class="py-3 px-3 font-mono">${escapeHtml(mh)}</td>
-              <td class="py-3 px-3 text-slate-400 text-xs">Brak</td>
-              <td class="py-3 px-3"><span class="inline-block px-2.5 py-1 rounded-md text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200">Brak w katalogu</span></td>
-              <td class="py-3 px-3 text-slate-400 text-xs">Brak</td>
+              <td class="py-3 px-3">${selectedPossibleHtml}</td>
+              <td class="py-3 px-3">${selectedImpossibleHtml}</td>
+              <td class="py-3 px-3">${allPossibleHtml}</td>
             </tr>
           `;
         }
 
-        const activeAudio = getAvailableCodes(cat.audioTokens, 'audio');
-        const activeSubs = getAvailableCodes(cat.subTokens, 'subs');
+        const pct = (end / total) * 100;
+        setProgress('results', pct, 'active');
+        summary.textContent = `Przetwarzanie wyników: ${end} / ${total} (${Math.round(pct)}%)...`;
+        await nextTick();
+      }
 
-        const allPossibleComps = state.compositions
-          .filter(c => checkComposition(c, activeAudio, activeSubs).ok)
-          .map(c => c.name);
-
-        totalPossibleInstances += allPossibleComps.length;
-
-        const chosenList = Array.from(state.selectedComps);
-        const selectedPossibleNames = [];
-        const selectedImpossibleParts = [];
-        const selectedImpossiblePills = [];
-
-        chosenList.forEach(compName => {
-          const comp = state.compositions.find(c => c.name === compName);
-          if (!comp) return;
-          const res = checkComposition(comp, activeAudio, activeSubs);
-          if (res.ok) {
-            selectedPossibleNames.push(comp.name);
-          } else {
-            const reasonText = formatMissingSimple(res);
-            selectedImpossiblePills.push(renderCompPill(comp.name, false, reasonText));
-            selectedImpossibleParts.push(`${comp.name} - ${reasonText}`);
-          }
-        });
-
-        const selectedPossibleHtml = !chosenList.length
-          ? '<span class="text-slate-400 text-xs">Nie zaznaczono kompozycji</span>'
-          : (selectedPossibleNames.length
-              ? `<div class="flex flex-wrap gap-1.5">${selectedPossibleNames.map(name => renderCompPill(name, true)).join('')}</div>`
-              : '<span class="text-slate-400 text-xs">Brak</span>');
-
-        const selectedImpossibleHtml = !chosenList.length
-          ? '<span class="text-slate-400 text-xs">Nie zaznaczono kompozycji</span>'
-          : (selectedImpossiblePills.length
-              ? `<div class="flex flex-wrap gap-1.5">${selectedImpossiblePills.join('')}</div>`
-              : '<span class="text-slate-400 text-xs">Brak</span>');
-
-        const allPossibleHtml = allPossibleComps.length
-          ? `<div class="flex flex-wrap gap-1.5">${allPossibleComps.map(name => renderCompPill(name, true)).join('')}</div>`
-          : '<span class="text-slate-400 text-xs">Brak</span>';
-
-        exportRows.push({
-          'Numer SPI': spi,
-          'Tytuł': title,
-          'MH-ID': mh,
-          'Wybrane możliwe': !chosenList.length ? 'Nie wybrano kompozycji' : selectedPossibleNames.join(', '),
-          'Wybrane niemożliwe': !chosenList.length ? 'Nie wybrano kompozycji' : selectedImpossibleParts.join(' | '),
-          'Możliwe kompozycje': allPossibleComps.join(', ')
-        });
-
-        return `
-          <tr>
-            <td class="py-3 px-3 font-mono font-medium">${escapeHtml(spi)}</td>
-            <td class="py-3 px-3">${escapeHtml(title)}</td>
-            <td class="py-3 px-3 font-mono">${escapeHtml(mh)}</td>
-            <td class="py-3 px-3">${selectedPossibleHtml}</td>
-            <td class="py-3 px-3">${selectedImpossibleHtml}</td>
-            <td class="py-3 px-3">${allPossibleHtml}</td>
-          </tr>
-        `;
-      });
+      if (jobId !== state.renderJobId) return;
 
       tbody.innerHTML = htmlRows.join('');
       possibleCountSummary.textContent = `Możliwe kompozycje: ${totalPossibleInstances}`;
-      summary.textContent = `Sprawdzono pozycji: ${state.checkList.length} | Wybrano kompozycji: ${state.selectedComps.size}`;
+      summary.textContent = `Sprawdzono pozycji: ${total} | Wybrano kompozycji: ${state.selectedComps.size}`;
       state.lastExportRows = exportRows;
       btnExport.disabled = exportRows.length === 0;
+      setProgress('results', 100, 'done');
     }
 
     function downloadCsvFallback(rows) {
@@ -766,67 +929,133 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
-    function applyCatalogRows(rows, fileName = '', extraNote = '') {
-      state.catalog = rows.map(r => ({
-        spi: String(r[0] ?? '').trim(),
-        title: String(r[1] ?? '').trim(),
-        mh: String(r[2] ?? '').trim(),
-        audioTokens: parseList(r[3]).map(parseToken),
-        subTokens: parseList(r[4]).map(parseToken)
-      })).filter(x => x.spi || x.title || x.mh);
+    async function applyCatalogRows(rows, fileName = '', extraNote = '', slot = 'catalog', statusEl = null) {
+      const total = rows.length;
+      const parsed = [];
 
-      const el = document.getElementById('statusCatalog');
-      el.className = 'text-xs text-emerald-700 font-medium pt-1';
-      el.textContent = `Wczytano pozycji: ${state.catalog.length}${fileName ? ` (${fileName}${extraNote})` : ''}`;
+      for (let start = 0; start < total; start += CHUNK_SIZE) {
+        const end = Math.min(total, start + CHUNK_SIZE);
+        for (let i = start; i < end; i++) {
+          const r = rows[i];
+          if (i === 0 && isHeaderRow(r)) continue;
+          const spi = String(r[0] ?? '').trim();
+          const title = String(r[1] ?? '').trim();
+          const mh = String(r[2] ?? '').trim();
+          if (!spi && !title && !mh) continue;
+          parsed.push({
+            spi,
+            title,
+            mh,
+            audioTokens: parseList(r[3]).map(parseToken),
+            subTokens: parseList(r[4]).map(parseToken)
+          });
+        }
+        const pct = 65 + ((end / Math.max(1, total)) * 30);
+        setProgress(slot, pct, 'active');
+        if (statusEl) {
+          statusEl.textContent = `${Math.round(pct)}% — Przetwarzanie katalogu: ${end} / ${total} wierszy...`;
+        }
+        await nextTick();
+      }
 
+      state.catalog = parsed;
+      rebuildCatalogIndex();
       detectTags();
-      renderResults();
+
+      setProgress(slot, 100, 'done');
+      if (statusEl) {
+        statusEl.className = 'text-xs text-emerald-700 font-medium pt-1';
+        statusEl.textContent = `100% — Wczytano pozycji: ${state.catalog.length}${fileName ? ` (${fileName}${extraNote})` : ''}`;
+      }
+
+      await renderResults();
     }
 
-    function applyCheckRows(rows, fileName = '', extraNote = '') {
-      state.checkList = rows.map(r => ({
-        spi: String(r[0] ?? '').trim(),
-        title: String(r[1] ?? '').trim(),
-        mh: String(r[2] ?? '').trim()
-      })).filter(x => x.spi || x.title || x.mh);
+    async function applyCheckRows(rows, fileName = '', extraNote = '', slot = 'check', statusEl = null) {
+      const total = rows.length;
+      const parsed = [];
 
-      const el = document.getElementById('statusCheck');
-      el.className = 'text-xs text-emerald-700 font-medium pt-1';
-      el.textContent = `Wczytano pozycji: ${state.checkList.length}${fileName ? ` (${fileName}${extraNote})` : ''}`;
+      for (let start = 0; start < total; start += CHUNK_SIZE) {
+        const end = Math.min(total, start + CHUNK_SIZE);
+        for (let i = start; i < end; i++) {
+          const r = rows[i];
+          if (i === 0 && isHeaderRow(r)) continue;
+          const spi = String(r[0] ?? '').trim();
+          const title = String(r[1] ?? '').trim();
+          const mh = String(r[2] ?? '').trim();
+          if (!spi && !title && !mh) continue;
+          parsed.push({ spi, title, mh });
+        }
+        const pct = 65 + ((end / Math.max(1, total)) * 30);
+        setProgress(slot, pct, 'active');
+        if (statusEl) {
+          statusEl.textContent = `${Math.round(pct)}% — Przetwarzanie listy: ${end} / ${total} wierszy...`;
+        }
+        await nextTick();
+      }
 
-      renderResults();
+      state.checkList = parsed;
+
+      setProgress(slot, 100, 'done');
+      if (statusEl) {
+        statusEl.className = 'text-xs text-emerald-700 font-medium pt-1';
+        statusEl.textContent = `100% — Wczytano pozycji: ${state.checkList.length}${fileName ? ` (${fileName}${extraNote})` : ''}`;
+      }
+
+      await renderResults();
     }
 
-    function applyCompsRows(rows, fileName = '', extraNote = '') {
-      state.compositions = rows.map(r => ({
-        name: String(r[0] ?? '').trim(),
-        reqAudio: parseList(r[1]).map(s => s.toUpperCase()),
-        reqSubs: parseList(r[2]).map(s => s.toUpperCase())
-      })).filter(c => c.name);
+    async function applyCompsRows(rows, fileName = '', extraNote = '', slot = 'comps', statusEl = null) {
+      const total = rows.length;
+      const parsed = [];
 
+      for (let start = 0; start < total; start += CHUNK_SIZE) {
+        const end = Math.min(total, start + CHUNK_SIZE);
+        for (let i = start; i < end; i++) {
+          const r = rows[i];
+          if (i === 0 && isHeaderRow(r)) continue;
+          const name = String(r[0] ?? '').trim();
+          if (!name) continue;
+          parsed.push({
+            name,
+            reqAudio: parseList(r[1]).map(s => s.toUpperCase()),
+            reqSubs: parseList(r[2]).map(s => s.toUpperCase())
+          });
+        }
+        const pct = 65 + ((end / Math.max(1, total)) * 30);
+        setProgress(slot, pct, 'active');
+        if (statusEl) {
+          statusEl.textContent = `${Math.round(pct)}% — Przetwarzanie kompozycji: ${end} / ${total} wierszy...`;
+        }
+        await nextTick();
+      }
+
+      state.compositions = parsed;
       state.selectedComps = new Set(state.compositions.map(c => c.name));
 
-      const el = document.getElementById('statusComps');
-      el.className = 'text-xs text-emerald-700 font-medium pt-1';
-      el.textContent = `Wczytano kompozycji: ${state.compositions.length}${fileName ? ` (${fileName}${extraNote})` : ''}`;
+      setProgress(slot, 100, 'done');
+      if (statusEl) {
+        statusEl.className = 'text-xs text-emerald-700 font-medium pt-1';
+        statusEl.textContent = `100% — Wczytano kompozycji: ${state.compositions.length}${fileName ? ` (${fileName}${extraNote})` : ''}`;
+      }
 
       renderCompsSelector();
-      renderResults();
+      await renderResults();
     }
 
     document.getElementById('fileCatalog').onchange = e => {
       const f = e.target.files[0];
-      if (f) readSheetFile(f, 'statusCatalog', applyCatalogRows);
+      if (f) readSheetFile(f, 'catalog', 'statusCatalog', applyCatalogRows);
     };
 
     document.getElementById('fileCheck').onchange = e => {
       const f = e.target.files[0];
-      if (f) readSheetFile(f, 'statusCheck', applyCheckRows);
+      if (f) readSheetFile(f, 'check', 'statusCheck', applyCheckRows);
     };
 
     document.getElementById('fileComps').onchange = e => {
       const f = e.target.files[0];
-      if (f) readSheetFile(f, 'statusComps', applyCompsRows);
+      if (f) readSheetFile(f, 'comps', 'statusComps', applyCompsRows);
     };
 
     document.getElementById('btnSelectAll').onclick = () => {
