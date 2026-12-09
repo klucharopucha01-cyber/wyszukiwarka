@@ -94,7 +94,7 @@
     .text-base { font-size: 16px; }
     .text-sm { font-size: 14px; }
     .text-xs { font-size: 12px; }
-    .text-\[11px\] { font-size: 11px; }
+    .text-[11px] { font-size: 11px; }
     .font-bold { font-weight: 700; }
     .font-semibold { font-weight: 600; }
     .font-medium { font-weight: 500; }
@@ -523,15 +523,13 @@
 
       comp.reqAudio.forEach(code => {
         if (!audioInfo.activeCodes.has(code)) {
-          const blocked = audioInfo.blockedByTag.get(code);
-          missingAudio.push(blocked ? `${code} (tylko ${blocked.join(', ')})` : code);
+          missingAudio.push(code);
         }
       });
 
       comp.reqSubs.forEach(code => {
         if (!subInfo.activeCodes.has(code)) {
-          const blocked = subInfo.blockedByTag.get(code);
-          missingSubs.push(blocked ? `${code} (tylko ${blocked.join(', ')})` : code);
+          missingSubs.push(code);
         }
       });
 
@@ -542,7 +540,7 @@
       };
     }
 
-    function formatMissingReason(res) {
+    function formatMissingSimple(res) {
       const parts = [];
       if (res.missingAudio.length) parts.push(`brak audio ${res.missingAudio.join(', ')}`);
       if (res.missingSubs.length) parts.push(`brak napisów ${res.missingSubs.join(', ')}`);
@@ -553,7 +551,7 @@
       if (ok) {
         return `<span class="inline-block px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">${escapeHtml(name)}</span>`;
       }
-      return `<span class="inline-block px-2.5 py-1 rounded-md text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200">${escapeHtml(name)} — ${escapeHtml(missingText)}</span>`;
+      return `<span class="inline-block px-2.5 py-1 rounded-md text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200">${escapeHtml(name)} - ${escapeHtml(missingText)}</span>`;
     }
 
     function findCatalogMatch(row) {
@@ -600,15 +598,15 @@
             'Tytuł': title,
             'MH-ID': mh,
             'Możliwe kompozycje': '',
-            'Wybrane kompozycje': 'Brak pozycji w Katalogu'
+            'Wybrane kompozycje': 'Brak w katalogu'
           });
           return `
             <tr>
               <td class="py-3 px-3 font-mono font-medium">${escapeHtml(spi)}</td>
               <td class="py-3 px-3">${escapeHtml(title)}</td>
               <td class="py-3 px-3 font-mono">${escapeHtml(mh)}</td>
-              <td class="py-3 px-3 text-slate-400">–</td>
-              <td class="py-3 px-3"><span class="inline-block px-2.5 py-1 rounded-md text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200">Brak pozycji w Katalogu</span></td>
+              <td class="py-3 px-3 text-slate-400">-</td>
+              <td class="py-3 px-3"><span class="inline-block px-2.5 py-1 rounded-md text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200">Brak w katalogu</span></td>
             </tr>
           `;
         }
@@ -639,11 +637,11 @@
             const res = checkComposition(comp, audioInfo, subInfo);
             if (res.ok) {
               pills.push(renderCompPill(comp.name, true));
-              chosenTextParts.push(`${comp.name}: OK`);
+              chosenTextParts.push(comp.name);
             } else {
-              const reasonText = formatMissingReason(res);
+              const reasonText = formatMissingSimple(res);
               pills.push(renderCompPill(comp.name, false, reasonText));
-              chosenTextParts.push(`${comp.name}: ${reasonText}`);
+              chosenTextParts.push(`${comp.name} - ${reasonText}`);
             }
           });
           chosenHtml = `<div class="flex flex-wrap gap-1.5">${pills.join('')}</div>`;
@@ -679,117 +677,4 @@
         spi: String(r[0] || '').trim(),
         title: String(r[1] || '').trim(),
         mh: String(r[2] || '').trim(),
-        audioTokens: parseList(r[3]).map(parseToken),
-        subTokens: parseList(r[4]).map(parseToken)
-      })).filter(x => x.spi || x.title || x.mh);
-
-      const el = document.getElementById('statusCatalog');
-      el.className = state.catalog.length
-        ? 'text-xs text-emerald-700 font-medium pt-1'
-        : 'text-xs text-amber-700 font-medium pt-1';
-      el.textContent = `Wczytano pozycji: ${state.catalog.length}${fileName ? ` (${fileName}${extraNote})` : ''}`;
-
-      detectTags();
-      renderResults();
-    }
-
-    function applyCheckRows(rows, fileName = '', extraNote = '') {
-      state.checkList = rows.map(r => ({
-        spi: String(r[0] || '').trim(),
-        title: String(r[1] || '').trim(),
-        mh: String(r[2] || '').trim()
-      })).filter(x => x.spi || x.title || x.mh);
-
-      const el = document.getElementById('statusCheck');
-      el.className = state.checkList.length
-        ? 'text-xs text-emerald-700 font-medium pt-1'
-        : 'text-xs text-amber-700 font-medium pt-1';
-      el.textContent = `Wczytano pozycji: ${state.checkList.length}${fileName ? ` (${fileName}${extraNote})` : ''}`;
-
-      renderResults();
-    }
-
-    function applyCompsRows(rows, fileName = '', extraNote = '') {
-      state.compositions = rows.map(r => ({
-        name: String(r[0] || '').trim(),
-        reqAudio: parseList(r[1]).map(s => s.toUpperCase()),
-        reqSubs: parseList(r[2]).map(s => s.toUpperCase())
-      })).filter(c => c.name);
-
-      state.selectedComps = new Set(state.compositions.map(c => c.name));
-
-      const el = document.getElementById('statusComps');
-      el.className = state.compositions.length
-        ? 'text-xs text-emerald-700 font-medium pt-1'
-        : 'text-xs text-amber-700 font-medium pt-1';
-      el.textContent = `Wczytano kompozycji: ${state.compositions.length}${fileName ? ` (${fileName}${extraNote})` : ''}`;
-
-      renderCompsSelector();
-      renderResults();
-    }
-
-    document.getElementById('fileCatalog').addEventListener('change', e => {
-      if (e.target.files[0]) readSheetFile(e.target.files[0], 'statusCatalog', applyCatalogRows);
-    });
-    document.getElementById('fileCheck').addEventListener('change', e => {
-      if (e.target.files[0]) readSheetFile(e.target.files[0], 'statusCheck', applyCheckRows);
-    });
-    document.getElementById('fileComps').addEventListener('change', e => {
-      if (e.target.files[0]) readSheetFile(e.target.files[0], 'statusComps', applyCompsRows);
-    });
-
-    document.getElementById('btnSelectAll').addEventListener('click', () => {
-      state.compositions.forEach(c => state.selectedComps.add(c.name));
-      renderCompsSelector();
-      renderResults();
-    });
-
-    document.getElementById('btnClearAll').addEventListener('click', () => {
-      state.selectedComps.clear();
-      renderCompsSelector();
-      renderResults();
-    });
-
-    document.getElementById('btnExport').addEventListener('click', () => {
-      if (!state.lastExportRows.length) return;
-      if (typeof XLSX !== 'undefined') {
-        const ws = XLSX.utils.json_to_sheet(state.lastExportRows);
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, 'Wyniki');
-        XLSX.writeFile(wb, 'wyniki_kompozycji.xlsx');
-      } else {
-        const headers = Object.keys(state.lastExportRows[0]);
-        const lines = [
-          headers.join(';'),
-          ...state.lastExportRows.map(r =>
-            headers.map(h => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(';')
-          )
-        ];
-        const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'wyniki_kompozycji.csv';
-        a.click();
-        URL.revokeObjectURL(url);
-      }
-    });
-
-    document.getElementById('btnLoadDemo').addEventListener('click', () => {
-      applyCatalogRows([
-        ['SPI123456', 'Film testowy 1', '123456_1', 'RUM, BUL, HUN(unverified), HUN(offline)', 'POL, ENG, HUN(offline)'],
-        ['SPI295746', 'Film testowy 2', '295746_1', 'POL, RUM(offline)', 'ENG, HUN(unverified)']
-      ], 'dane_testowe');
-      applyCheckRows([
-        ['SPI123456', 'Film testowy 1', '123456_1'],
-        ['SPI295746', 'Film testowy 2', '295746_1']
-      ], 'dane_testowe');
-      applyCompsRows([
-        ['COMP_HU_PL', 'HUN', 'POL'],
-        ['COMP_AUDIO_ONLY_RO', 'RUM', ''],
-        ['COMP_SUBS_ONLY_EN', '', 'ENG']
-      ], 'dane_testowe');
-    });
-  </script>
-</body>
-</html>
+        audioTokens: parseList(r[3]).map
