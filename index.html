@@ -6,6 +6,100 @@
   <title>Wyszukiwarka kompozycji</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <style>
+    /* Zapasowy CSS na wypadek blokady cdn.tailwindcss.com */
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f1f5f9;
+      color: #0f172a;
+      line-height: 1.45;
+    }
+    .max-w-7xl { max-width: 1280px; }
+    .mx-auto { margin-left: auto; margin-right: auto; }
+    .p-6 { padding: 24px; }
+    .p-5 { padding: 20px; }
+    .py-8 { padding-top: 32px; padding-bottom: 32px; }
+    .py-3 { padding-top: 12px; padding-bottom: 12px; }
+    .py-2 { padding-top: 8px; padding-bottom: 8px; }
+    .px-4 { padding-left: 16px; padding-right: 16px; }
+    .px-3 { padding-left: 12px; padding-right: 12px; }
+    .px-2 { padding-left: 8px; padding-right: 8px; }
+    .py-0\.5 { padding-top: 2px; padding-bottom: 2px; }
+    .pt-1 { padding-top: 4px; }
+    .mt-1 { margin-top: 4px; }
+    .mb-2 { margin-bottom: 8px; }
+    .space-y-6 > * + * { margin-top: 24px; }
+    .space-y-4 > * + * { margin-top: 16px; }
+    .space-y-3 > * + * { margin-top: 12px; }
+    .space-y-2 > * + * { margin-top: 8px; }
+    .space-y-1\.5 > * + * { margin-top: 6px; }
+    .space-y-1 > * + * { margin-top: 4px; }
+    .space-x-2 > * + * { margin-left: 8px; }
+    .gap-4 { gap: 16px; }
+    .gap-2 { gap: 8px; }
+    .bg-white { background: #ffffff; }
+    .bg-slate-100 { background: #f1f5f9; }
+    .bg-slate-50 { background: #f8fafc; }
+    .bg-slate-800 { background: #1e293b; }
+    .bg-emerald-600 { background: #059669; }
+    .bg-indigo-600 { background: #4f46e5; }
+    .bg-indigo-50 { background: #eef2ff; }
+    .text-white { color: #ffffff; }
+    .text-slate-900 { color: #0f172a; }
+    .text-slate-800 { color: #1e293b; }
+    .text-slate-700 { color: #334155; }
+    .text-slate-600 { color: #475569; }
+    .text-slate-500 { color: #64748b; }
+    .text-slate-400 { color: #94a3b8; }
+    .text-indigo-600 { color: #4f46e5; }
+    .text-indigo-700 { color: #4338ca; }
+    .text-indigo-100 { color: #e0e7ff; }
+    .text-emerald-700 { color: #047857; }
+    .text-amber-700 { color: #b45309; }
+    .text-rose-600 { color: #e11d48; }
+    .text-rose-700 { color: #be123c; }
+    .border { border: 1px solid #e2e8f0; }
+    .border-slate-200 { border-color: #e2e8f0; }
+    .border-indigo-600 { border-color: #4f46e5; }
+    .border-b { border-bottom: 1px solid #e2e8f0; }
+    .rounded-2xl { border-radius: 16px; }
+    .rounded-xl { border-radius: 12px; }
+    .rounded-lg { border-radius: 8px; }
+    .rounded { border-radius: 4px; }
+    .flex { display: flex; }
+    .flex-wrap { flex-wrap: wrap; }
+    .items-center { align-items: center; }
+    .justify-between { justify-content: space-between; }
+    .grid { display: grid; }
+    .grid-cols-1 { grid-template-columns: repeat(1, minmax(0, 1fr)); }
+    @media (min-width: 768px) {
+      .md\:grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .sm\:grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (min-width: 1024px) {
+      .lg\:grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .w-full { width: 100%; }
+    .text-left { text-align: left; }
+    .text-center { text-align: center; }
+    .text-2xl { font-size: 24px; }
+    .text-base { font-size: 16px; }
+    .text-sm { font-size: 14px; }
+    .text-xs { font-size: 12px; }
+    .text-\[11px\] { font-size: 11px; }
+    .font-bold { font-weight: 700; }
+    .font-semibold { font-weight: 600; }
+    .font-medium { font-weight: 500; }
+    .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .uppercase { text-transform: uppercase; }
+    .overflow-x-auto { overflow-x: auto; }
+    .border-collapse { border-collapse: collapse; }
+    button { cursor: pointer; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    ul { list-style: none; padding: 0; margin: 0; }
+  </style>
 </head>
 <body class="bg-slate-100 text-slate-900 min-h-screen">
   <div class="max-w-7xl mx-auto p-6 space-y-6">
@@ -125,6 +219,14 @@
       allowedTags: { audio: {}, subs: {} },
       lastExportRows: []
     };
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
 
     function parseList(raw) {
       if (raw === null || raw === undefined) return [];
@@ -323,8 +425,8 @@
           const checked = !!state.allowedTags[type][tag];
           return `
             <label class="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" data-tag-type="${type}" data-tag-name="${tag}" ${checked ? 'checked' : ''} class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
-              <span class="font-mono text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-800">(${tag})</span>
+              <input type="checkbox" data-tag-type="${escapeHtml(type)}" data-tag-name="${escapeHtml(tag)}" ${checked ? 'checked' : ''} />
+              <span class="font-mono text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-800">(${escapeHtml(tag)})</span>
               <span class="text-xs text-slate-500">${checked ? 'uwzględniany' : 'pomijany'}</span>
             </label>
           `;
@@ -359,7 +461,7 @@
         return;
       }
 
-      el.innerHTML = state.compositions.map(c => {
+      el.innerHTML = state.compositions.map((c, idx) => {
         const active = state.selectedComps.has(c.name);
         const reqSummary = [
           c.reqAudio.length ? `Audio: ${c.reqAudio.join(', ')}` : 'Audio: dowolne/brak',
@@ -367,22 +469,24 @@
         ].join(' | ');
 
         return `
-          <button type="button" data-comp="${c.name.replace(/"/g, '&quot;')}" class="comp-btn text-left px-3 py-2 rounded-xl border text-xs transition ${
+          <button type="button" data-comp-index="${idx}" class="comp-btn text-left px-3 py-2 rounded-xl border text-xs transition ${
             active
               ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
               : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
           }">
-            <div class="font-semibold">${c.name}</div>
-            <div class="${active ? 'text-indigo-100' : 'text-slate-400'} text-[11px]">${reqSummary}</div>
+            <div class="font-semibold">${escapeHtml(c.name)}</div>
+            <div class="${active ? 'text-indigo-100' : 'text-slate-400'} text-[11px]">${escapeHtml(reqSummary)}</div>
           </button>
         `;
       }).join('');
 
       el.querySelectorAll('.comp-btn').forEach(btn => {
         btn.addEventListener('click', () => {
-          const name = btn.dataset.comp;
-          if (state.selectedComps.has(name)) state.selectedComps.delete(name);
-          else state.selectedComps.add(name);
+          const idx = Number(btn.dataset.compIndex);
+          const comp = state.compositions[idx];
+          if (!comp) return;
+          if (state.selectedComps.has(comp.name)) state.selectedComps.delete(comp.name);
+          else state.selectedComps.add(comp.name);
           renderCompsSelector();
           renderResults();
         });
@@ -481,9 +585,9 @@
           });
           return `
             <tr>
-              <td class="py-3 px-3 font-mono font-medium">${spi}</td>
-              <td class="py-3 px-3">${title}</td>
-              <td class="py-3 px-3 font-mono">${mh}</td>
+              <td class="py-3 px-3 font-mono font-medium">${escapeHtml(spi)}</td>
+              <td class="py-3 px-3">${escapeHtml(title)}</td>
+              <td class="py-3 px-3 font-mono">${escapeHtml(mh)}</td>
               <td class="py-3 px-3 text-slate-400">–</td>
               <td class="py-3 px-3 text-rose-600 font-medium">Brak pozycji w Katalogu</td>
             </tr>
@@ -511,14 +615,14 @@
             if (!comp) return;
             const res = checkComposition(comp, audioInfo, subInfo);
             if (res.ok) {
-              chosenHtml += `<li class="text-emerald-700"><span class="font-semibold">✓ ${comp.name}:</span> można wykonać</li>`;
+              chosenHtml += `<li class="text-emerald-700"><span class="font-semibold">✓ ${escapeHtml(comp.name)}:</span> można wykonać</li>`;
               chosenTextParts.push(`${comp.name}: OK`);
             } else {
               const reasons = [];
               if (res.missingAudio.length) reasons.push(`brak audio: ${res.missingAudio.join(', ')}`);
               if (res.missingSubs.length) reasons.push(`brak napisów: ${res.missingSubs.join(', ')}`);
               const reasonText = reasons.join('; ');
-              chosenHtml += `<li class="text-rose-700"><span class="font-semibold">✕ ${comp.name}:</span> nie można (${reasonText})</li>`;
+              chosenHtml += `<li class="text-rose-700"><span class="font-semibold">✕ ${escapeHtml(comp.name)}:</span> nie można (${escapeHtml(reasonText)})</li>`;
               chosenTextParts.push(`${comp.name}: BRAK (${reasonText})`);
             }
           });
@@ -537,10 +641,10 @@
 
         return `
           <tr>
-            <td class="py-3 px-3 font-mono font-medium">${spi}</td>
-            <td class="py-3 px-3">${title}</td>
-            <td class="py-3 px-3 font-mono">${mh}</td>
-            <td class="py-3 px-3 text-slate-800">${possibleComps.length ? possibleComps.join(', ') : '<span class="text-slate-400">Brak</span>'}</td>
+            <td class="py-3 px-3 font-mono font-medium">${escapeHtml(spi)}</td>
+            <td class="py-3 px-3">${escapeHtml(title)}</td>
+            <td class="py-3 px-3 font-mono">${escapeHtml(mh)}</td>
+            <td class="py-3 px-3 text-slate-800">${possibleComps.length ? escapeHtml(possibleComps.join(', ')) : '<span class="text-slate-400">Brak</span>'}</td>
             <td class="py-3 px-3">${chosenHtml}</td>
           </tr>
         `;
