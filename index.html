@@ -6,6 +6,13 @@
   <title>Wyszukiwarka kompozycji</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script>
+    if (typeof XLSX === 'undefined') {
+      const s = document.createElement('script');
+      s.src = 'https://unpkg.com/xlsx@0.18.5/dist/xlsx.full.min.js';
+      document.head.appendChild(s);
+    }
+  </script>
   <style>
     *, *::before, *::after { box-sizing: border-box; }
     body {
@@ -130,7 +137,7 @@
         <div class="text-xs font-semibold uppercase tracking-wider text-indigo-600">Arkusz 1</div>
         <h2 class="font-semibold text-base">Katalog Master</h2>
         <p class="text-xs text-slate-500">A: Numer SPI (np. SPI123456), B: Tytuł, C: MH-ID (np. 123456_1), D: Audio ISO, E: Napisy ISO</p>
-        <input id="fileCatalog" type="file" accept=".xlsx,.xls,.csv,.txt,.tsv" class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:text-indigo-700 file:font-medium hover:file:bg-indigo-100" />
+        <input id="fileCatalog" type="file" accept=".xlsx,.xls,.xlsm,.csv,.txt,.tsv" class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:text-indigo-700 file:font-medium hover:file:bg-indigo-100" />
         <div id="statusCatalog" class="text-xs text-slate-500 pt-1">Nie wczytano</div>
       </div>
 
@@ -138,7 +145,7 @@
         <div class="text-xs font-semibold uppercase tracking-wider text-indigo-600">Arkusz 2</div>
         <h2 class="font-semibold text-base">Lista do sprawdzenia</h2>
         <p class="text-xs text-slate-500">A: Numer SPI, B: Tytuł filmu, C: MH-ID</p>
-        <input id="fileCheck" type="file" accept=".xlsx,.xls,.csv,.txt,.tsv" class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:text-indigo-700 file:font-medium hover:file:bg-indigo-100" />
+        <input id="fileCheck" type="file" accept=".xlsx,.xls,.xlsm,.csv,.txt,.tsv" class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:text-indigo-700 file:font-medium hover:file:bg-indigo-100" />
         <div id="statusCheck" class="text-xs text-slate-500 pt-1">Nie wczytano</div>
       </div>
 
@@ -146,7 +153,7 @@
         <div class="text-xs font-semibold uppercase tracking-wider text-indigo-600">Arkusz 3</div>
         <h2 class="font-semibold text-base">Definicje kompozycji</h2>
         <p class="text-xs text-slate-500">A: Nazwa kompozycji, B: Wymagane Audio ISO (puste = brak wymogu), C: Wymagane Napisy ISO</p>
-        <input id="fileComps" type="file" accept=".xlsx,.xls,.csv,.txt,.tsv" class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:text-indigo-700 file:font-medium hover:file:bg-indigo-100" />
+        <input id="fileComps" type="file" accept=".xlsx,.xls,.xlsm,.csv,.txt,.tsv" class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:text-indigo-700 file:font-medium hover:file:bg-indigo-100" />
         <div id="statusComps" class="text-xs text-slate-500 pt-1">Nie wczytano</div>
       </div>
     </section>
@@ -356,6 +363,20 @@
       }
     }
 
+    function extractRowsFromWorkbook(wb) {
+      const sheetNames = wb.SheetNames || [];
+      for (const name of sheetNames) {
+        const ws = wb.Sheets[name];
+        if (!ws) continue;
+        const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', blankrows: false });
+        const cleanRows = filterHeaderAndEmpty(rows);
+        if (cleanRows.length > 0) {
+          return { rows: cleanRows, sheetName: name };
+        }
+      }
+      return { rows: [], sheetName: sheetNames[0] || '' };
+    }
+
     function readSheetFile(file, statusId, onSuccess) {
       const statusEl = document.getElementById(statusId);
       statusEl.className = 'text-xs text-slate-500 pt-1';
@@ -363,6 +384,46 @@
 
       const fileNameLower = file.name.toLowerCase();
       const isCsvLike = fileNameLower.endsWith('.csv') || fileNameLower.endsWith('.txt') || fileNameLower.endsWith('.tsv');
+      const isExcelLike = fileNameLower.endsWith('.xlsx') || fileNameLower.endsWith('.xls') || fileNameLower.endsWith('.xlsm');
+
+      const handleBuffer = buffer => {
+        if (!buffer || buffer.byteLength === 0) {
+          throw new Error('Plik jest pusty');
+        }
+
+        if (!isCsvLike && typeof XLSX !== 'undefined') {
+          const data = new Uint8Array(buffer);
+          let wb = null;
+          try {
+            wb = XLSX.read(data, { type: 'array', cellText: true, cellDates: false });
+          } catch (_) {
+            const binaryStr = Array.from(data, b => String.fromCharCode(b)).join('');
+            wb = XLSX.read(binaryStr, { type: 'binary', cellText: true, cellDates: false });
+          }
+
+          if (wb) {
+            const { rows, sheetName } = extractRowsFromWorkbook(wb);
+            if (rows.length > 0) {
+              onSuccess(rows, file.name, sheetName ? ` [arkusz: ${sheetName}]` : '');
+              return;
+            }
+          }
+        }
+
+        if (isExcelLike && typeof XLSX === 'undefined') {
+          throw new Error('Brak dostępu do biblioteki Excel (XLSX) w sieci — zapisz plik jako CSV UTF-8');
+        }
+
+        const text = decodeBufferText(buffer);
+        const rawRows = parseDelimitedText(text);
+        const cleanRows = filterHeaderAndEmpty(rawRows);
+        if (cleanRows.length > 0) {
+          onSuccess(cleanRows, file.name, isCsvLike ? '' : ' (odczyt tekstowy)');
+          return;
+        }
+
+        throw new Error('Nie znaleziono wierszy danych w pliku');
+      };
 
       const reader = new FileReader();
       reader.onerror = () => {
@@ -372,49 +433,10 @@
 
       reader.onload = e => {
         try {
-          const buffer = e.target.result;
-          if (!buffer) {
-            throw new Error('Pusta zawartość pliku');
-          }
-
-          if (isCsvLike || typeof XLSX === 'undefined') {
-            const text = decodeBufferText(buffer);
-            const rawRows = parseDelimitedText(text);
-            const cleanRows = filterHeaderAndEmpty(rawRows);
-            onSuccess(cleanRows, file.name, isCsvLike && typeof XLSX === 'undefined' ? ' (tryb bez XLSX)' : '');
-            return;
-          }
-
-          const data = new Uint8Array(buffer);
-          const wb = XLSX.read(data, { type: 'array', raw: false });
-          const sheetNames = wb.SheetNames || [];
-          const nonEmptySheet = sheetNames.find(name => {
-            const ws = wb.Sheets[name];
-            if (!ws) return false;
-            const candidate = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
-            return filterHeaderAndEmpty(candidate).length > 0;
-          }) || sheetNames[0];
-
-          if (!nonEmptySheet) {
-            throw new Error('Brak arkuszy w pliku');
-          }
-
-          const ws = wb.Sheets[nonEmptySheet];
-          const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
-          const cleanRows = filterHeaderAndEmpty(rows);
-          onSuccess(cleanRows, file.name, ` [arkusz: ${nonEmptySheet}]`);
+          handleBuffer(e.target.result);
         } catch (err) {
-          try {
-            const fallbackText = decodeBufferText(e.target.result);
-            const fallbackRows = filterHeaderAndEmpty(parseDelimitedText(fallbackText));
-            if (fallbackRows.length > 0) {
-              onSuccess(fallbackRows, file.name, ' (odczyt tekstowy)');
-              return;
-            }
-          } catch (_) {}
-
           statusEl.className = 'text-xs text-rose-600 font-medium pt-1';
-          statusEl.textContent = `Nie udało się odczytać pliku ${file.name}: ${err.message || 'błąd formatu'}. Zapisz go jako CSV UTF-8.`;
+          statusEl.textContent = `Błąd wczytywania ${file.name}: ${err.message || 'nieznany błąd'}`;
         }
       };
 
