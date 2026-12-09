@@ -392,6 +392,36 @@
         .replace(/&#x([0-9A-Fa-f]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
     }
 
+    function extractXmlTagBlocks(xml, tagName) {
+      const blocks = [];
+      const openPrefix = `<${tagName}`;
+      const closeTag = `</${tagName}>`;
+      let pos = 0;
+
+      while (pos < xml.length) {
+        const start = xml.indexOf(openPrefix, pos);
+        if (start === -1) break;
+        const afterOpen = xml.charAt(start + openPrefix.length);
+        if (afterOpen && !/[\s/>]/.test(afterOpen)) {
+          pos = start + openPrefix.length;
+          continue;
+        }
+        const tagEnd = xml.indexOf('>', start);
+        if (tagEnd === -1) break;
+        if (xml.charAt(tagEnd - 1) === '/') {
+          blocks.push(xml.slice(start, tagEnd + 1));
+          pos = tagEnd + 1;
+          continue;
+        }
+        const end = xml.indexOf(closeTag, tagEnd + 1);
+        if (end === -1) break;
+        blocks.push(xml.slice(start, end + closeTag.length));
+        pos = end + closeTag.length;
+      }
+
+      return blocks;
+    }
+
     async function inflateRawDeflate(bytes) {
       if (typeof DecompressionStream !== 'undefined') {
         const ds = new DecompressionStream('deflate-raw');
@@ -463,12 +493,12 @@
       const ssBytes = entries.get('xl/sharedStrings.xml');
       if (ssBytes && ssBytes.length) {
         const ssXml = decoder.decode(ssBytes);
-        const siMatches = ssXml.match(/<si\b[^>]*>[\s\S]*?<\/si>/g) || [];
-        siMatches.forEach(si => {
-          const tParts = si.match(/<t\b[^>]*>[\s\S]*?<\/t>/g) || [];
-          const text = tParts.map(t => decodeXmlEntities(t.replace(/<[^>]+>/g, ''))).join('');
+        const siBlocks = extractXmlTagBlocks(ssXml, 'si');
+        for (let i = 0; i < siBlocks.length; i++) {
+          const tBlocks = extractXmlTagBlocks(siBlocks[i], 't');
+          const text = tBlocks.map(t => decodeXmlEntities(t.replace(/<[^>]+>/g, ''))).join('');
           sharedStrings.push(text);
-        });
+        }
       }
 
       const sheetEntries = Array.from(entries.keys())
@@ -478,16 +508,19 @@
       const allRows = [];
       let activeSheetsCount = 0;
 
-      sheetEntries.forEach(sheetPath => {
-        const xml = decoder.decode(entries.get(sheetPath));
-        const rowMatches = xml.match(/<row\b[^>]*>[\s\S]*?<\/row>/g) || [];
+      for (let sIdx = 0; sIdx < sheetEntries.length; sIdx++) {
+        const xml = decoder.decode(entries.get(sheetEntries[sIdx]));
+        const rowBlocks = extractXmlTagBlocks(xml, 'row');
         const sheetRows = [];
 
-        rowMatches.forEach(rowXml => {
-          const cellMatches = rowXml.match(/<c\b[^>]*>[\s\S]*?<\/c>/g) || [];
+        for (let rIdx = 0; rIdx < rowBlocks.length; rIdx++) {
+          const cellBlocks = extractXmlTagBlocks(rowBlocks[rIdx], 'c');
           const cells = [];
-          cellMatches.forEach((cXml, cIdx) => {
-            const openTag = (cXml.match(/^<c\b[^>]*>/) || [''])[0];
+
+          for (let cIdx = 0; cIdx < cellBlocks.length; cIdx++) {
+            const cXml = cellBlocks[cIdx];
+            const closeOpenIdx = cXml.indexOf('>');
+            const openTag = closeOpenIdx >= 0 ? cXml.slice(0, closeOpenIdx + 1) : '';
             const refMatch = openTag.match(/\br="([A-Za-z0-9]+)"/);
             const colIdx = refMatch ? colRefToIndex(refMatch[1]) : cIdx;
             const typeMatch = openTag.match(/\bt="([^"]+)"/);
@@ -495,12 +528,12 @@
 
             let val = '';
             if (cType === 'inlineStr') {
-              const tParts = cXml.match(/<t\b[^>]*>[\s\S]*?<\/t>/g) || [];
-              val = tParts.map(t => decodeXmlEntities(t.replace(/<[^>]+>/g, ''))).join('');
+              const tBlocks = extractXmlTagBlocks(cXml, 't');
+              val = tBlocks.map(t => decodeXmlEntities(t.replace(/<[^>]+>/g, ''))).join('');
             } else {
-              const vMatch = cXml.match(/<v\b[^>]*>([\s\S]*?)<\/v>/);
-              if (vMatch) {
-                const rawV = decodeXmlEntities(vMatch[1].trim());
+              const vBlocks = extractXmlTagBlocks(cXml, 'v');
+              if (vBlocks.length) {
+                const rawV = decodeXmlEntities(vBlocks[0].replace(/<[^>]+>/g, '').trim());
                 if (cType === 's') {
                   val = sharedStrings[Number(rawV)] ?? '';
                 } else if (cType === 'b') {
@@ -511,18 +544,21 @@
               }
             }
             cells[colIdx] = String(val ?? '').trim();
-          });
+          }
+
           if (cells.some(v => v !== '')) {
             sheetRows.push(cells.map(v => v ?? ''));
           }
-        });
+        }
 
         const cleanRows = filterHeaderAndEmpty(sheetRows);
         if (cleanRows.length > 0) {
           activeSheetsCount++;
-          allRows.push(...cleanRows);
+          for (let k = 0; k < cleanRows.length; k++) {
+            allRows.push(cleanRows[k]);
+          }
         }
-      });
+      }
 
       return {
         rows: allRows,
@@ -544,7 +580,9 @@
         const cleanRows = filterHeaderAndEmpty(rows);
         if (cleanRows.length > 0) {
           activeSheets.push(name);
-          allRows.push(...cleanRows);
+          for (let i = 0; i < cleanRows.length; i++) {
+            allRows.push(cleanRows[i]);
+          }
         }
       }
 
@@ -652,6 +690,34 @@
       el.textContent = `Wczytane pliki: ${filesCount}/3 (arkusze z danymi: ${sheetsCount})`;
     }
 
+    function bindTagContainersOnce() {
+      const audioEl = document.getElementById('audioTagsList');
+      const subsEl = document.getElementById('subTagsList');
+
+      const handleTagChange = (container, type, e) => {
+        const cb = e.target;
+        if (!cb || cb.type !== 'checkbox') return;
+        const name = cb.dataset.tagName;
+        if (!name) return;
+        state.allowedTags[type][name] = cb.checked;
+        const label = cb.closest('label');
+        const stateSpan = label ? label.querySelector('.tag-state-label') : null;
+        if (stateSpan) {
+          stateSpan.textContent = cb.checked ? 'uwzględniany' : 'pomijany';
+        }
+        renderResults();
+      };
+
+      if (audioEl && !audioEl.dataset.bound) {
+        audioEl.dataset.bound = '1';
+        audioEl.addEventListener('change', e => handleTagChange(audioEl, 'audio', e));
+      }
+      if (subsEl && !subsEl.dataset.bound) {
+        subsEl.dataset.bound = '1';
+        subsEl.addEventListener('change', e => handleTagChange(subsEl, 'subs', e));
+      }
+    }
+
     function detectTags() {
       const foundAudio = new Set();
       const foundSubs = new Set();
@@ -677,6 +743,8 @@
     }
 
     function renderTagsUI() {
+      bindTagContainersOnce();
+
       const renderGroup = (containerId, type, tagsSet) => {
         const el = document.getElementById(containerId);
         const tags = Array.from(tagsSet);
@@ -690,20 +758,10 @@
             <label class="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" data-tag-type="${escapeHtml(type)}" data-tag-name="${escapeHtml(tag)}" ${checked ? 'checked' : ''} />
               <span class="font-mono text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-800">(${escapeHtml(tag)})</span>
-              <span class="text-xs text-slate-500">${checked ? 'uwzględniany' : 'pomijany'}</span>
+              <span class="tag-state-label text-xs text-slate-500">${checked ? 'uwzględniany' : 'pomijany'}</span>
             </label>
           `;
         }).join('');
-
-        el.querySelectorAll('input[type="checkbox"]').forEach(cb => {
-          cb.addEventListener('change', e => {
-            const t = e.target.dataset.tagType;
-            const name = e.target.dataset.tagName;
-            state.allowedTags[t][name] = e.target.checked;
-            renderTagsUI();
-            renderResults();
-          });
-        });
       };
 
       const audioSet = new Set();
@@ -1149,7 +1207,6 @@
       };
 
       input.addEventListener('change', triggerRead);
-      input.addEventListener('input', triggerRead);
     }
 
     try {
