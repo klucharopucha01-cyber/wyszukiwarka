@@ -711,6 +711,7 @@
       if (!state.checkList.length) {
         tbody.innerHTML = '<tr><td colspan="5" class="py-8 text-center text-slate-400">Wczytaj Arkusz 2 (Lista do sprawdzenia).</td></tr>';
         summary.textContent = 'Brak danych do wyświetlenia';
+        state.lastExportRows = [];
         btnExport.disabled = true;
         return;
       }
@@ -807,6 +808,25 @@
       btnExport.disabled = exportRows.length === 0;
     }
 
+    function downloadCsvFallback(rows) {
+      const headers = Object.keys(rows[0]);
+      const lines = [
+        headers.join(';'),
+        ...rows.map(r =>
+          headers.map(h => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(';')
+        )
+      ];
+      const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'wyniki_kompozycji.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
     function applyCatalogRows(rows, fileName = '', extraNote = '') {
       state.catalog = rows.map(r => ({
         spi: String(r[0] ?? '').trim(),
@@ -886,26 +906,15 @@
     document.getElementById('btnExport').addEventListener('click', () => {
       if (!state.lastExportRows.length) return;
       if (typeof XLSX !== 'undefined') {
-        const ws = XLSX.utils.json_to_sheet(state.lastExportRows);
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, 'Wyniki');
-        XLSX.writeFile(wb, 'wyniki_kompozycji.xlsx');
-      } else {
-        const headers = Object.keys(state.lastExportRows[0]);
-        const lines = [
-          headers.join(';'),
-          ...state.lastExportRows.map(r =>
-            headers.map(h => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(';')
-          )
-        ];
-        const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'wyniki_kompozycji.csv';
-        a.click();
-        URL.revokeObjectURL(url);
+        try {
+          const ws = XLSX.utils.json_to_sheet(state.lastExportRows);
+          const wb = XLSX.utils.book_new();
+          XLSX.utils.book_append_sheet(wb, ws, 'Wyniki');
+          XLSX.writeFile(wb, 'wyniki_kompozycji.xlsx');
+          return;
+        } catch (_) {}
       }
+      downloadCsvFallback(state.lastExportRows);
     });
 
     document.getElementById('btnLoadDemo').addEventListener('click', () => {
