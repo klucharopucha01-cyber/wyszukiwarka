@@ -372,6 +372,166 @@
       }
     }
 
+    function colRefToIndex(ref) {
+      const letters = String(ref || '').replace(/[^A-Za-z]/g, '').toUpperCase();
+      let idx = 0;
+      for (let i = 0; i < letters.length; i++) {
+        idx = idx * 26 + (letters.charCodeAt(i) - 64);
+      }
+      return Math.max(0, idx - 1);
+    }
+
+    function decodeXmlEntities(str) {
+      return String(str || '')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+        .replace(/&#x([0-9A-Fa-f]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+    }
+
+    async function inflateRawDeflate(bytes) {
+      if (typeof DecompressionStream !== 'undefined') {
+        const ds = new DecompressionStream('deflate-raw');
+        const writer = ds.writable.getWriter();
+        writer.write(bytes);
+        writer.close();
+        const buf = await new Response(ds.readable).arrayBuffer();
+        return new Uint8Array(buf);
+      }
+      throw new Error('Przeglądarka nie obsługuje DecompressionStream');
+    }
+
+    async function extractZipEntries(buffer) {
+      const view = new DataView(buffer);
+      const bytes = new Uint8Array(buffer);
+      let eocdOffset = -1;
+      for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+        if (view.getUint32(i, true) === 0x06054b50) {
+          eocdOffset = i;
+          break;
+        }
+      }
+      if (eocdOffset < 0) {
+        throw new Error('Nieprawidłowy format pliku ZIP/XLSX');
+      }
+
+      const totalEntries = view.getUint16(eocdOffset + 10, true);
+      const cdOffset = view.getUint32(eocdOffset + 16, true);
+      const decoder = new TextDecoder('utf-8');
+      const entries = new Map();
+      let ptr = cdOffset;
+
+      for (let i = 0; i < totalEntries; i++) {
+        if (view.getUint32(ptr, true) !== 0x02014b50) break;
+        const method = view.getUint16(ptr + 10, true);
+        const compSize = view.getUint32(ptr + 20, true);
+        const nameLen = view.getUint16(ptr + 28, true);
+        const extraLen = view.getUint16(ptr + 30, true);
+        const commentLen = view.getUint16(ptr + 32, true);
+        const localHeaderOffset = view.getUint32(ptr + 42, true);
+        const name = decoder.decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen));
+
+        const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+        const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+        const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+        const rawSlice = bytes.subarray(dataStart, dataStart + compSize);
+
+        let contentBytes;
+        if (method === 0) {
+          contentBytes = rawSlice;
+        } else if (method === 8) {
+          contentBytes = await inflateRawDeflate(rawSlice);
+        } else {
+          contentBytes = new Uint8Array(0);
+        }
+
+        entries.set(name.replace(/^\//, ''), contentBytes);
+        ptr += 46 + nameLen + extraLen + commentLen;
+      }
+
+      return entries;
+    }
+
+    async function parseXlsxWithoutLibrary(buffer) {
+      const entries = await extractZipEntries(buffer);
+      const decoder = new TextDecoder('utf-8');
+      const sharedStrings = [];
+
+      const ssBytes = entries.get('xl/sharedStrings.xml');
+      if (ssBytes && ssBytes.length) {
+        const ssXml = decoder.decode(ssBytes);
+        const siMatches = ssXml.match(/<si\b[^>]*>[\s\S]*?<\/si>/g) || [];
+        siMatches.forEach(si => {
+          const tParts = si.match(/<t\b[^>]*>[\s\S]*?<\/t>/g) || [];
+          const text = tParts.map(t => decodeXmlEntities(t.replace(/<[^>]+>/g, ''))).join('');
+          sharedStrings.push(text);
+        });
+      }
+
+      const sheetEntries = Array.from(entries.keys())
+        .filter(k => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k))
+        .sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0]));
+
+      const allRows = [];
+      let activeSheetsCount = 0;
+
+      sheetEntries.forEach(sheetPath => {
+        const xml = decoder.decode(entries.get(sheetPath));
+        const rowMatches = xml.match(/<row\b[^>]*>[\s\S]*?<\/row>/g) || [];
+        const sheetRows = [];
+
+        rowMatches.forEach(rowXml => {
+          const cellMatches = rowXml.match(/<c\b[^>]*>[\s\S]*?<\/c>/g) || [];
+          const cells = [];
+          cellMatches.forEach((cXml, cIdx) => {
+            const openTag = (cXml.match(/^<c\b[^>]*>/) || [''])[0];
+            const refMatch = openTag.match(/\br="([A-Za-z0-9]+)"/);
+            const colIdx = refMatch ? colRefToIndex(refMatch[1]) : cIdx;
+            const typeMatch = openTag.match(/\bt="([^"]+)"/);
+            const cType = typeMatch ? typeMatch[1] : '';
+
+            let val = '';
+            if (cType === 'inlineStr') {
+              const tParts = cXml.match(/<t\b[^>]*>[\s\S]*?<\/t>/g) || [];
+              val = tParts.map(t => decodeXmlEntities(t.replace(/<[^>]+>/g, ''))).join('');
+            } else {
+              const vMatch = cXml.match(/<v\b[^>]*>([\s\S]*?)<\/v>/);
+              if (vMatch) {
+                const rawV = decodeXmlEntities(vMatch[1].trim());
+                if (cType === 's') {
+                  val = sharedStrings[Number(rawV)] ?? '';
+                } else if (cType === 'b') {
+                  val = rawV === '1' ? 'TRUE' : 'FALSE';
+                } else {
+                  val = rawV;
+                }
+              }
+            }
+            cells[colIdx] = String(val ?? '').trim();
+          });
+          if (cells.some(v => v !== '')) {
+            sheetRows.push(cells.map(v => v ?? ''));
+          }
+        });
+
+        const cleanRows = filterHeaderAndEmpty(sheetRows);
+        if (cleanRows.length > 0) {
+          activeSheetsCount++;
+          allRows.push(...cleanRows);
+        }
+      });
+
+      return {
+        rows: allRows,
+        sheetName: activeSheetsCount > 0 ? `Arkusz 1..${activeSheetsCount}` : 'Arkusz 1',
+        totalSheets: Math.max(1, sheetEntries.length),
+        activeSheetsCount: Math.max(1, activeSheetsCount)
+      };
+    }
+
     function extractRowsFromWorkbook(wb) {
       const sheetNames = wb.SheetNames || [];
       const allRows = [];
@@ -403,40 +563,52 @@
 
       const fileNameLower = file.name.toLowerCase();
       const isCsvLike = fileNameLower.endsWith('.csv') || fileNameLower.endsWith('.txt') || fileNameLower.endsWith('.tsv');
-      const isExcelLike = fileNameLower.endsWith('.xlsx') || fileNameLower.endsWith('.xls') || fileNameLower.endsWith('.xlsm');
+      const isZipExcel = fileNameLower.endsWith('.xlsx') || fileNameLower.endsWith('.xlsm');
 
-      const handleBuffer = buffer => {
+      const handleBuffer = async buffer => {
         if (!buffer || buffer.byteLength === 0) {
           throw new Error('Plik jest pusty');
         }
 
         if (!isCsvLike && typeof XLSX !== 'undefined') {
-          const data = new Uint8Array(buffer);
-          let wb = null;
           try {
-            wb = XLSX.read(data, { type: 'array', cellText: true, cellDates: false });
-          } catch (_) {
-            const binaryStr = Array.from(data, b => String.fromCharCode(b)).join('');
-            wb = XLSX.read(binaryStr, { type: 'binary', cellText: true, cellDates: false });
-          }
-
-          if (wb) {
-            const info = extractRowsFromWorkbook(wb);
-            if (info.rows.length > 0) {
-              const sheetMeta = info.totalSheets > 1
-                ? ` [arkusze z danymi: ${info.activeSheetsCount}/${info.totalSheets}: ${info.sheetName}]`
-                : (info.sheetName ? ` [arkusz: ${info.sheetName}]` : '');
-              onSuccess(info.rows, file.name, sheetMeta, {
-                sheetsCount: info.activeSheetsCount || 1,
-                totalSheets: info.totalSheets || 1
-              });
-              return;
+            const data = new Uint8Array(buffer);
+            let wb = null;
+            try {
+              wb = XLSX.read(data, { type: 'array', cellText: true, cellDates: false });
+            } catch (_) {
+              const binaryStr = Array.from(data, b => String.fromCharCode(b)).join('');
+              wb = XLSX.read(binaryStr, { type: 'binary', cellText: true, cellDates: false });
             }
-          }
+
+            if (wb) {
+              const info = extractRowsFromWorkbook(wb);
+              if (info.rows.length > 0) {
+                const sheetMeta = info.totalSheets > 1
+                  ? ` [arkusze z danymi: ${info.activeSheetsCount}/${info.totalSheets}: ${info.sheetName}]`
+                  : (info.sheetName ? ` [arkusz: ${info.sheetName}]` : '');
+                onSuccess(info.rows, file.name, sheetMeta, {
+                  sheetsCount: info.activeSheetsCount || 1,
+                  totalSheets: info.totalSheets || 1
+                });
+                return;
+              }
+            }
+          } catch (_) {}
         }
 
-        if (isExcelLike && typeof XLSX === 'undefined') {
-          throw new Error('Brak dostępu do biblioteki Excel (XLSX) w sieci — zapisz plik jako CSV UTF-8');
+        if (isZipExcel) {
+          const info = await parseXlsxWithoutLibrary(buffer);
+          if (info.rows.length > 0) {
+            const sheetMeta = info.totalSheets > 1
+              ? ` [arkusze z danymi: ${info.activeSheetsCount}/${info.totalSheets}]`
+              : ` [arkusz: ${info.sheetName}]`;
+            onSuccess(info.rows, file.name, sheetMeta, {
+              sheetsCount: info.activeSheetsCount || 1,
+              totalSheets: info.totalSheets || 1
+            });
+            return;
+          }
         }
 
         const text = decodeBufferText(buffer);
@@ -459,12 +631,12 @@
         statusEl.textContent = `Błąd odczytu pliku: ${file.name}`;
       };
 
-      reader.onload = e => {
+      reader.onload = async e => {
         try {
-          handleBuffer(e.target.result);
+          await handleBuffer(e.target.result);
         } catch (err) {
           statusEl.className = 'text-xs text-rose-600 font-medium pt-1';
-          statusEl.textContent = `Błąd wczytywania ${file.name}: ${err.message || 'nieznany błąd'}`;
+          statusEl.textContent = `Błąd wczytywania ${file.name}: ${err && err.message ? err.message : 'nieznany błąd'}`;
         }
       };
 
@@ -947,4 +1119,74 @@
       const el = document.getElementById('statusComps');
       el.className = state.compositions.length
         ? 'text-xs text-emerald-700 font-medium pt-1'
-        : 'text-
+        : 'text-xs text-amber-700 font-medium pt-1';
+      el.textContent = `Wczytano kompozycji: ${state.compositions.length}${fileName ? ` | plik: ${fileName}${extraNote}` : ''}`;
+
+      renderCompsSelector();
+      renderResults();
+    }
+
+    function bindFileInput(inputId, statusId, callback) {
+      const input = document.getElementById(inputId);
+      const statusEl = document.getElementById(statusId);
+      if (!input) return;
+
+      const triggerRead = () => {
+        try {
+          const file = input.files && input.files[0] ? input.files[0] : null;
+          if (!file) return;
+          if (statusEl) {
+            statusEl.className = 'text-xs text-indigo-700 font-medium pt-1';
+            statusEl.textContent = `Wybrano plik: ${file.name} — wczytywanie...`;
+          }
+          readSheetFile(file, statusId, callback);
+        } catch (err) {
+          if (statusEl) {
+            statusEl.className = 'text-xs text-rose-600 font-medium pt-1';
+            statusEl.textContent = `Błąd wyboru pliku: ${err && err.message ? err.message : 'nieznany błąd'}`;
+          }
+        }
+      };
+
+      input.addEventListener('change', triggerRead);
+      input.addEventListener('input', triggerRead);
+    }
+
+    try {
+      bindFileInput('fileCatalog', 'statusCatalog', applyCatalogRows);
+      bindFileInput('fileCheck', 'statusCheck', applyCheckRows);
+      bindFileInput('fileComps', 'statusComps', applyCompsRows);
+
+      document.getElementById('btnSelectAll').addEventListener('click', () => {
+        state.compositions.forEach(c => state.selectedComps.add(c.name));
+        renderCompsSelector();
+        renderResults();
+      });
+
+      document.getElementById('btnClearAll').addEventListener('click', () => {
+        state.selectedComps.clear();
+        renderCompsSelector();
+        renderResults();
+      });
+
+      document.getElementById('btnExport').addEventListener('click', () => {
+        if (!state.lastExportRows.length) return;
+        if (typeof XLSX !== 'undefined') {
+          try {
+            const ws = XLSX.utils.json_to_sheet(state.lastExportRows);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, 'Wyniki');
+            XLSX.writeFile(wb, 'wyniki_kompozycji.xlsx');
+            return;
+          } catch (_) {}
+        }
+        downloadCsvFallback(state.lastExportRows);
+      });
+
+      renderResults();
+    } catch (initErr) {
+      document.getElementById('resultSummary').textContent = `Błąd inicjalizacji: ${initErr.message}`;
+    }
+  </script>
+</body>
+</html>
