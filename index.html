@@ -95,7 +95,7 @@
     .text-base { font-size: 16px; }
     .text-sm { font-size: 14px; }
     .text-xs { font-size: 12px; }
-    .text-[11px] { font-size: 11px; }
+    .text-\[11px\] { font-size: 11px; }
     .font-bold { font-weight: 700; }
     .font-semibold { font-weight: 600; }
     .font-medium { font-weight: 500; }
@@ -167,3 +167,784 @@
           <div>
             <div class="text-xs font-semibold text-slate-700 mb-2">Audio – statusy w nawiasach</div>
             <div id="audioTagsList" class="space-y-1.5 text-sm">
+              <p class="text-xs text-slate-400">Wczytaj Katalog, aby zobaczyć wykryte tagi.</p>
+            </div>
+          </div>
+          <div>
+            <div class="text-xs font-semibold text-slate-700 mb-2">Napisy – statusy w nawiasach</div>
+            <div id="subTagsList" class="space-y-1.5 text-sm">
+              <p class="text-xs text-slate-400">Wczytaj Katalog, aby zobaczyć wykryte tagi.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="font-semibold text-base">Wybierz interesujące kompozycje</h2>
+          <div class="space-x-2 text-xs">
+            <button id="btnSelectAll" type="button" class="text-indigo-600 hover:underline">Zaznacz wszystkie</button>
+            <button id="btnClearAll" type="button" class="text-slate-500 hover:underline">Odznacz</button>
+          </div>
+        </div>
+        <div id="compsSelector" class="space-y-3">
+          <p class="text-xs text-slate-400">Wczytaj Arkusz 3 (Definicje kompozycji).</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="font-semibold text-base">Wyniki analizy</h2>
+        <div class="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+          <span id="possibleCountSummary" class="font-semibold text-emerald-700">Możliwe kompozycje: 0</span>
+          <span id="filesCountSummary" class="text-slate-600">Wczytane pliki: 0/3 (arkusze: 0)</span>
+          <span id="resultSummary" class="text-slate-500">Brak danych do wyświetlenia</span>
+        </div>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-sm">
+          <thead>
+            <tr class="border-b border-slate-200 text-xs uppercase text-slate-500 bg-slate-50">
+              <th class="py-3 px-3">Numer SPI</th>
+              <th class="py-3 px-3">Tytuł</th>
+              <th class="py-3 px-3">MH-ID</th>
+              <th class="py-3 px-3">Wybrane możliwe</th>
+              <th class="py-3 px-3">Wybrane niemożliwe</th>
+              <th class="py-3 px-3">Możliwe kompozycje</th>
+            </tr>
+          </thead>
+          <tbody id="resultsBody" class="divide-y divide-slate-100">
+            <tr>
+              <td colspan="6" class="py-8 text-center text-slate-400">
+                Wczytaj pliki, aby zobaczyć wynik.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const TERRITORY_GROUPS = [
+      { key: 'wegry', label: 'Węgry', codes: ['HD', 'HU', 'HM'] },
+      { key: 'rumunia', label: 'Rumunia', codes: ['RS', 'RB'] },
+      { key: 'holandia', label: 'Holandia', codes: ['DO', 'DR'] }
+    ];
+
+    const state = {
+      catalog: [],
+      checkList: [],
+      compositions: [],
+      selectedComps: new Set(),
+      allowedTags: { audio: {}, subs: {} },
+      loadedSources: {
+        catalog: null,
+        check: null,
+        comps: null
+      },
+      lastExportRows: []
+    };
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function parseList(raw) {
+      if (raw === null || raw === undefined) return [];
+      return String(raw)
+        .split(/[\n]+/)
+        .flatMap(line => line.split(/[,;]+/))
+        .map(s => s.trim())
+        .filter(Boolean);
+    }
+
+    function parseToken(token) {
+      const match = token.match(/^([A-Za-z0-9_-]+)\s*\(([^)]+)\)$/);
+      if (match) {
+        return {
+          code: match[1].toUpperCase(),
+          tag: match[2].trim().toLowerCase(),
+          raw: token
+        };
+      }
+      return {
+        code: token.toUpperCase(),
+        tag: null,
+        raw: token
+      };
+    }
+
+    function detectDelimiter(text) {
+      const firstLines = text.split(/\r?\n/).filter(l => l.trim() !== '').slice(0, 5);
+      const candidates = [';', ',', '\t'];
+      let best = ';';
+      let bestScore = -1;
+
+      candidates.forEach(delim => {
+        const counts = firstLines.map(line => {
+          let inQuotes = false;
+          let count = 0;
+          for (let i = 0; i < line.length; i++) {
+            const ch = line[i];
+            if (ch === '"') inQuotes = !inQuotes;
+            else if (ch === delim && !inQuotes) count++;
+          }
+          return count;
+        });
+        const avg = counts.length ? counts.reduce((a, b) => a + b, 0) / counts.length : 0;
+        if (avg > bestScore) {
+          bestScore = avg;
+          best = delim;
+        }
+      });
+      return best;
+    }
+
+    function parseDelimitedText(text) {
+      const cleanText = text.replace(/^\uFEFF/, '');
+      const delimiter = detectDelimiter(cleanText);
+      const rows = [];
+      let row = [];
+      let field = '';
+      let inQuotes = false;
+
+      for (let i = 0; i < cleanText.length; i++) {
+        const ch = cleanText[i];
+        const next = cleanText[i + 1];
+
+        if (ch === '"') {
+          if (inQuotes && next === '"') {
+            field += '"';
+            i++;
+          } else {
+            inQuotes = !inQuotes;
+          }
+        } else if (ch === delimiter && !inQuotes) {
+          row.push(field.trim());
+          field = '';
+        } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
+          if (ch === '\r' && next === '\n') i++;
+          row.push(field.trim());
+          if (row.some(c => c !== '')) rows.push(row);
+          row = [];
+          field = '';
+        } else {
+          field += ch;
+        }
+      }
+      if (field.length > 0 || row.length > 0) {
+        row.push(field.trim());
+        if (row.some(c => c !== '')) rows.push(row);
+      }
+      return rows;
+    }
+
+    function filterHeaderAndEmpty(rows) {
+      return rows.filter((r, idx) => {
+        if (!Array.isArray(r) || !r.some(cell => String(cell ?? '').trim() !== '')) return false;
+        if (idx === 0) {
+          const first = String(r[0] ?? '').trim().toLowerCase();
+          const second = String(r[1] ?? '').trim().toLowerCase();
+          const headerWords = [
+            'spi', 'numer spi', 'nr spi', 'id', 'numer filmu', 'film id',
+            'kompozycja', 'nazwa kompozycji', 'composition', 'tytuł', 'tytul'
+          ];
+          if (headerWords.includes(first) || (first === '' && headerWords.includes(second))) {
+            return false;
+          }
+        }
+        return true;
+      });
+    }
+
+    function decodeBufferText(buffer) {
+      const bytes = new Uint8Array(buffer);
+      try {
+        return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+      } catch (_) {
+        return new TextDecoder('windows-1250', { fatal: false }).decode(bytes);
+      }
+    }
+
+    function extractRowsFromWorkbook(wb) {
+      const sheetNames = wb.SheetNames || [];
+      const allRows = [];
+      const activeSheets = [];
+
+      for (const name of sheetNames) {
+        const ws = wb.Sheets[name];
+        if (!ws) continue;
+        const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', blankrows: false });
+        const cleanRows = filterHeaderAndEmpty(rows);
+        if (cleanRows.length > 0) {
+          activeSheets.push(name);
+          allRows.push(...cleanRows);
+        }
+      }
+
+      return {
+        rows: allRows,
+        sheetName: activeSheets.join(', ') || sheetNames[0] || '',
+        totalSheets: sheetNames.length,
+        activeSheetsCount: activeSheets.length
+      };
+    }
+
+    function readSheetFile(file, statusId, onSuccess) {
+      const statusEl = document.getElementById(statusId);
+      statusEl.className = 'text-xs text-slate-500 pt-1';
+      statusEl.textContent = `Wczytywanie pliku: ${file.name}...`;
+
+      const fileNameLower = file.name.toLowerCase();
+      const isCsvLike = fileNameLower.endsWith('.csv') || fileNameLower.endsWith('.txt') || fileNameLower.endsWith('.tsv');
+      const isExcelLike = fileNameLower.endsWith('.xlsx') || fileNameLower.endsWith('.xls') || fileNameLower.endsWith('.xlsm');
+
+      const handleBuffer = buffer => {
+        if (!buffer || buffer.byteLength === 0) {
+          throw new Error('Plik jest pusty');
+        }
+
+        if (!isCsvLike && typeof XLSX !== 'undefined') {
+          const data = new Uint8Array(buffer);
+          let wb = null;
+          try {
+            wb = XLSX.read(data, { type: 'array', cellText: true, cellDates: false });
+          } catch (_) {
+            const binaryStr = Array.from(data, b => String.fromCharCode(b)).join('');
+            wb = XLSX.read(binaryStr, { type: 'binary', cellText: true, cellDates: false });
+          }
+
+          if (wb) {
+            const info = extractRowsFromWorkbook(wb);
+            if (info.rows.length > 0) {
+              const sheetMeta = info.totalSheets > 1
+                ? ` [arkusze z danymi: ${info.activeSheetsCount}/${info.totalSheets}: ${info.sheetName}]`
+                : (info.sheetName ? ` [arkusz: ${info.sheetName}]` : '');
+              onSuccess(info.rows, file.name, sheetMeta, {
+                sheetsCount: info.activeSheetsCount || 1,
+                totalSheets: info.totalSheets || 1
+              });
+              return;
+            }
+          }
+        }
+
+        if (isExcelLike && typeof XLSX === 'undefined') {
+          throw new Error('Brak dostępu do biblioteki Excel (XLSX) w sieci — zapisz plik jako CSV UTF-8');
+        }
+
+        const text = decodeBufferText(buffer);
+        const rawRows = parseDelimitedText(text);
+        const cleanRows = filterHeaderAndEmpty(rawRows);
+        if (cleanRows.length > 0) {
+          onSuccess(cleanRows, file.name, isCsvLike ? ' [CSV/TXT]' : ' [odczyt tekstowy]', {
+            sheetsCount: 1,
+            totalSheets: 1
+          });
+          return;
+        }
+
+        throw new Error('Nie znaleziono wierszy danych w pliku');
+      };
+
+      const reader = new FileReader();
+      reader.onerror = () => {
+        statusEl.className = 'text-xs text-rose-600 font-medium pt-1';
+        statusEl.textContent = `Błąd odczytu pliku: ${file.name}`;
+      };
+
+      reader.onload = e => {
+        try {
+          handleBuffer(e.target.result);
+        } catch (err) {
+          statusEl.className = 'text-xs text-rose-600 font-medium pt-1';
+          statusEl.textContent = `Błąd wczytywania ${file.name}: ${err.message || 'nieznany błąd'}`;
+        }
+      };
+
+      reader.readAsArrayBuffer(file);
+    }
+
+    function updateFilesSummary() {
+      const el = document.getElementById('filesCountSummary');
+      if (!el) return;
+      const entries = Object.values(state.loadedSources).filter(Boolean);
+      const filesCount = entries.length;
+      const sheetsCount = entries.reduce((sum, item) => sum + (item.sheetsCount || 1), 0);
+      el.textContent = `Wczytane pliki: ${filesCount}/3 (arkusze z danymi: ${sheetsCount})`;
+    }
+
+    function detectTags() {
+      const foundAudio = new Set();
+      const foundSubs = new Set();
+
+      state.catalog.forEach(item => {
+        item.audioTokens.forEach(t => { if (t.tag) foundAudio.add(t.tag); });
+        item.subTokens.forEach(t => { if (t.tag) foundSubs.add(t.tag); });
+      });
+
+      foundAudio.forEach(tag => {
+        if (!(tag in state.allowedTags.audio)) {
+          state.allowedTags.audio[tag] = tag !== 'offline';
+        }
+      });
+
+      foundSubs.forEach(tag => {
+        if (!(tag in state.allowedTags.subs)) {
+          state.allowedTags.subs[tag] = tag !== 'offline';
+        }
+      });
+
+      renderTagsUI();
+    }
+
+    function renderTagsUI() {
+      const renderGroup = (containerId, type, tagsSet) => {
+        const el = document.getElementById(containerId);
+        const tags = Array.from(tagsSet);
+        if (!tags.length) {
+          el.innerHTML = '<p class="text-xs text-slate-400">Brak tagów w nawiasach.</p>';
+          return;
+        }
+        el.innerHTML = tags.map(tag => {
+          const checked = !!state.allowedTags[type][tag];
+          return `
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" data-tag-type="${escapeHtml(type)}" data-tag-name="${escapeHtml(tag)}" ${checked ? 'checked' : ''} />
+              <span class="font-mono text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-800">(${escapeHtml(tag)})</span>
+              <span class="text-xs text-slate-500">${checked ? 'uwzględniany' : 'pomijany'}</span>
+            </label>
+          `;
+        }).join('');
+
+        el.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+          cb.addEventListener('change', e => {
+            const t = e.target.dataset.tagType;
+            const name = e.target.dataset.tagName;
+            state.allowedTags[t][name] = e.target.checked;
+            renderTagsUI();
+            renderResults();
+          });
+        });
+      };
+
+      const audioSet = new Set();
+      const subsSet = new Set();
+      state.catalog.forEach(item => {
+        item.audioTokens.forEach(t => { if (t.tag) audioSet.add(t.tag); });
+        item.subTokens.forEach(t => { if (t.tag) subsSet.add(t.tag); });
+      });
+
+      renderGroup('audioTagsList', 'audio', audioSet);
+      renderGroup('subTagsList', 'subs', subsSet);
+    }
+
+    function matchesTerritoryCode(compName, code) {
+      const upper = String(compName || '').toUpperCase();
+      const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(`(^|[^A-Z0-9])${escaped}([^A-Z0-9]|$)`);
+      return regex.test(upper);
+    }
+
+    function getTerritoryForComp(compName) {
+      for (const group of TERRITORY_GROUPS) {
+        if (group.codes.some(code => matchesTerritoryCode(compName, code))) {
+          return group.key;
+        }
+      }
+      return 'inne';
+    }
+
+    function renderCompButton(c, idx) {
+      const active = state.selectedComps.has(c.name);
+      const reqSummary = [
+        c.reqAudio.length ? `Audio: ${c.reqAudio.join(', ')}` : 'Audio: dowolne/brak',
+        c.reqSubs.length ? `Napisy: ${c.reqSubs.join(', ')}` : 'Napisy: dowolne/brak'
+      ].join(' | ');
+
+      return `
+        <button type="button" data-comp-index="${idx}" class="comp-btn text-left px-3 py-2 rounded-xl border text-xs ${
+          active
+            ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+            : 'bg-slate-50 text-slate-700 border-slate-200'
+        }">
+          <div class="font-semibold">${escapeHtml(c.name)}</div>
+          <div class="${active ? 'text-indigo-100' : 'text-slate-400'} text-[11px]">${escapeHtml(reqSummary)}</div>
+        </button>
+      `;
+    }
+
+    function renderCompsSelector() {
+      const el = document.getElementById('compsSelector');
+      if (!state.compositions.length) {
+        el.innerHTML = '<p class="text-xs text-slate-400">Wczytaj Arkusz 3 (Definicje kompozycji).</p>';
+        return;
+      }
+
+      const grouped = new Map();
+      TERRITORY_GROUPS.forEach(g => grouped.set(g.key, []));
+      grouped.set('inne', []);
+
+      state.compositions.forEach((c, idx) => {
+        const key = getTerritoryForComp(c.name);
+        grouped.get(key).push({ comp: c, idx });
+      });
+
+      const sections = [];
+
+      TERRITORY_GROUPS.forEach(group => {
+        const items = grouped.get(group.key) || [];
+        const allSelected = items.length > 0 && items.every(({ comp }) => state.selectedComps.has(comp.name));
+        sections.push(`
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between">
+              <div class="text-xs font-semibold text-slate-700">${escapeHtml(group.label)} (${group.codes.join(', ')})</div>
+              ${items.length ? `<button type="button" data-group-toggle="${escapeHtml(group.key)}" class="text-[11px] text-indigo-600 hover:underline">${allSelected ? 'Odznacz grupę' : 'Zaznacz grupę'}</button>` : ''}
+            </div>
+            <div class="flex flex-wrap gap-2">
+              ${items.length
+                ? items.map(({ comp, idx }) => renderCompButton(comp, idx)).join('')
+                : '<span class="text-xs text-slate-400">Brak kompozycji dla tego terytorium.</span>'}
+            </div>
+          </div>
+        `);
+      });
+
+      const otherItems = grouped.get('inne') || [];
+      if (otherItems.length) {
+        const allOtherSelected = otherItems.every(({ comp }) => state.selectedComps.has(comp.name));
+        sections.push(`
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between">
+              <div class="text-xs font-semibold text-slate-700">Pozostałe</div>
+              <button type="button" data-group-toggle="inne" class="text-[11px] text-indigo-600 hover:underline">${allOtherSelected ? 'Odznacz grupę' : 'Zaznacz grupę'}</button>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              ${otherItems.map(({ comp, idx }) => renderCompButton(comp, idx)).join('')}
+            </div>
+          </div>
+        `);
+      }
+
+      el.innerHTML = sections.join('');
+
+      el.querySelectorAll('.comp-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.compIndex);
+          const comp = state.compositions[idx];
+          if (!comp) return;
+          if (state.selectedComps.has(comp.name)) state.selectedComps.delete(comp.name);
+          else state.selectedComps.add(comp.name);
+          renderCompsSelector();
+          renderResults();
+        });
+      });
+
+      el.querySelectorAll('[data-group-toggle]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const groupKey = btn.dataset.groupToggle;
+          const groupItems = [];
+          state.compositions.forEach(c => {
+            if (getTerritoryForComp(c.name) === groupKey) groupItems.push(c.name);
+          });
+          if (!groupItems.length) return;
+          const allSelected = groupItems.every(name => state.selectedComps.has(name));
+          groupItems.forEach(name => {
+            if (allSelected) state.selectedComps.delete(name);
+            else state.selectedComps.add(name);
+          });
+          renderCompsSelector();
+          renderResults();
+        });
+      });
+    }
+
+    function getAvailableCodes(tokens, type) {
+      const activeCodes = new Set();
+      const blockedByTag = new Map();
+
+      tokens.forEach(t => {
+        if (!t.tag) {
+          activeCodes.add(t.code);
+        } else if (state.allowedTags[type][t.tag]) {
+          activeCodes.add(t.code);
+        } else {
+          const list = blockedByTag.get(t.code) || [];
+          list.push(t.raw);
+          blockedByTag.set(t.code, list);
+        }
+      });
+
+      return { activeCodes, blockedByTag };
+    }
+
+    function checkComposition(comp, audioInfo, subInfo) {
+      const missingAudio = [];
+      const missingSubs = [];
+
+      comp.reqAudio.forEach(code => {
+        if (!audioInfo.activeCodes.has(code)) {
+          missingAudio.push(code);
+        }
+      });
+
+      comp.reqSubs.forEach(code => {
+        if (!subInfo.activeCodes.has(code)) {
+          missingSubs.push(code);
+        }
+      });
+
+      return {
+        ok: missingAudio.length === 0 && missingSubs.length === 0,
+        missingAudio,
+        missingSubs
+      };
+    }
+
+    function formatMissingSimple(res) {
+      const parts = [];
+      if (res.missingAudio.length) parts.push(`brak audio ${res.missingAudio.join(', ')}`);
+      if (res.missingSubs.length) parts.push(`brak napisów ${res.missingSubs.join(', ')}`);
+      return parts.join(', ');
+    }
+
+    function renderCompPill(name, ok, missingText = '') {
+      if (ok) {
+        return `<span class="inline-block px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">${escapeHtml(name)}</span>`;
+      }
+      return `<span class="inline-block px-2.5 py-1 rounded-md text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200">${escapeHtml(name)} - ${escapeHtml(missingText)}</span>`;
+    }
+
+    function findCatalogMatch(row) {
+      const spi = (row.spi || '').trim().toUpperCase();
+      const mh = (row.mh || '').trim();
+      const title = (row.title || '').trim().toLowerCase();
+
+      if (spi && mh) {
+        const exact = state.catalog.find(c => c.spi.toUpperCase() === spi && c.mh === mh);
+        if (exact) return exact;
+      }
+      if (spi) {
+        const bySpi = state.catalog.find(c => c.spi.toUpperCase() === spi);
+        if (bySpi) return bySpi;
+      }
+      if (title) {
+        return state.catalog.find(c => c.title.toLowerCase() === title) || null;
+      }
+      return null;
+    }
+
+    function renderResults() {
+      const tbody = document.getElementById('resultsBody');
+      const summary = document.getElementById('resultSummary');
+      const possibleCountSummary = document.getElementById('possibleCountSummary');
+      const btnExport = document.getElementById('btnExport');
+
+      updateFilesSummary();
+
+      if (!state.checkList.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="py-8 text-center text-slate-400">Wczytaj Arkusz 2 (Lista do sprawdzenia).</td></tr>';
+        possibleCountSummary.textContent = 'Możliwe kompozycje: 0';
+        summary.textContent = state.catalog.length || state.compositions.length
+          ? `Katalog: ${state.catalog.length} | Kompozycje: ${state.compositions.length} | Brak listy do sprawdzenia`
+          : 'Brak danych do wyświetlenia';
+        state.lastExportRows = [];
+        btnExport.disabled = true;
+        return;
+      }
+
+      let totalPossibleInstances = 0;
+      let matchedCount = 0;
+      const exportRows = [];
+
+      const htmlRows = state.checkList.map(row => {
+        const cat = findCatalogMatch(row);
+        const spi = row.spi || cat?.spi || '-';
+        const title = row.title || cat?.title || '-';
+        const mh = row.mh || cat?.mh || '-';
+
+        if (!cat) {
+          exportRows.push({
+            'Numer SPI': spi,
+            'Tytuł': title,
+            'MH-ID': mh,
+            'Wybrane możliwe': '',
+            'Wybrane niemożliwe': 'Brak w katalogu',
+            'Możliwe kompozycje': ''
+          });
+          return `
+            <tr>
+              <td class="py-3 px-3 font-mono font-medium">${escapeHtml(spi)}</td>
+              <td class="py-3 px-3">${escapeHtml(title)}</td>
+              <td class="py-3 px-3 font-mono">${escapeHtml(mh)}</td>
+              <td class="py-3 px-3 text-slate-400 text-xs">Brak</td>
+              <td class="py-3 px-3"><span class="inline-block px-2.5 py-1 rounded-md text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200">Brak w katalogu</span></td>
+              <td class="py-3 px-3 text-slate-400 text-xs">Brak</td>
+            </tr>
+          `;
+        }
+
+        matchedCount++;
+        const audioInfo = getAvailableCodes(cat.audioTokens, 'audio');
+        const subInfo = getAvailableCodes(cat.subTokens, 'subs');
+
+        const allPossibleComps = state.compositions
+          .filter(c => checkComposition(c, audioInfo, subInfo).ok)
+          .map(c => c.name);
+
+        totalPossibleInstances += allPossibleComps.length;
+
+        const chosenList = Array.from(state.selectedComps);
+        const selectedPossibleNames = [];
+        const selectedImpossibleParts = [];
+        const selectedImpossiblePills = [];
+
+        if (chosenList.length) {
+          chosenList.forEach(compName => {
+            const comp = state.compositions.find(c => c.name === compName);
+            if (!comp) return;
+            const res = checkComposition(comp, audioInfo, subInfo);
+            if (res.ok) {
+              selectedPossibleNames.push(comp.name);
+            } else {
+              const reasonText = formatMissingSimple(res);
+              selectedImpossiblePills.push(renderCompPill(comp.name, false, reasonText));
+              selectedImpossibleParts.push(`${comp.name} - ${reasonText}`);
+            }
+          });
+        }
+
+        const selectedPossibleHtml = !chosenList.length
+          ? '<span class="text-slate-400 text-xs">Nie zaznaczono kompozycji</span>'
+          : (selectedPossibleNames.length
+              ? `<div class="flex flex-wrap gap-1.5">${selectedPossibleNames.map(name => renderCompPill(name, true)).join('')}</div>`
+              : '<span class="text-slate-400 text-xs">Brak</span>');
+
+        const selectedImpossibleHtml = !chosenList.length
+          ? '<span class="text-slate-400 text-xs">Nie zaznaczono kompozycji</span>'
+          : (selectedImpossiblePills.length
+              ? `<div class="flex flex-wrap gap-1.5">${selectedImpossiblePills.join('')}</div>`
+              : '<span class="text-slate-400 text-xs">Brak</span>');
+
+        const allPossibleHtml = allPossibleComps.length
+          ? `<div class="flex flex-wrap gap-1.5">${allPossibleComps.map(name => renderCompPill(name, true)).join('')}</div>`
+          : '<span class="text-slate-400 text-xs">Brak</span>';
+
+        exportRows.push({
+          'Numer SPI': spi,
+          'Tytuł': title,
+          'MH-ID': mh,
+          'Wybrane możliwe': !chosenList.length ? 'Nie wybrano kompozycji' : selectedPossibleNames.join(', '),
+          'Wybrane niemożliwe': !chosenList.length ? 'Nie wybrano kompozycji' : selectedImpossibleParts.join(' | '),
+          'Możliwe kompozycje': allPossibleComps.join(', ')
+        });
+
+        return `
+          <tr>
+            <td class="py-3 px-3 font-mono font-medium">${escapeHtml(spi)}</td>
+            <td class="py-3 px-3">${escapeHtml(title)}</td>
+            <td class="py-3 px-3 font-mono">${escapeHtml(mh)}</td>
+            <td class="py-3 px-3">${selectedPossibleHtml}</td>
+            <td class="py-3 px-3">${selectedImpossibleHtml}</td>
+            <td class="py-3 px-3">${allPossibleHtml}</td>
+          </tr>
+        `;
+      });
+
+      tbody.innerHTML = htmlRows.join('');
+      possibleCountSummary.textContent = `Możliwe kompozycje: ${totalPossibleInstances}`;
+      summary.textContent = `Sprawdzono pozycji: ${state.checkList.length} (w katalogu: ${matchedCount}) | Wybrano kompozycji: ${state.selectedComps.size}/${state.compositions.length}`;
+      state.lastExportRows = exportRows;
+      btnExport.disabled = exportRows.length === 0;
+    }
+
+    function downloadCsvFallback(rows) {
+      const headers = Object.keys(rows[0]);
+      const lines = [
+        headers.join(';'),
+        ...rows.map(r =>
+          headers.map(h => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(';')
+        )
+      ];
+      const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'wyniki_kompozycji.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function applyCatalogRows(rows, fileName = '', extraNote = '', meta = {}) {
+      state.catalog = rows.map(r => ({
+        spi: String(r[0] ?? '').trim(),
+        title: String(r[1] ?? '').trim(),
+        mh: String(r[2] ?? '').trim(),
+        audioTokens: parseList(r[3]).map(parseToken),
+        subTokens: parseList(r[4]).map(parseToken)
+      })).filter(x => x.spi || x.title || x.mh);
+
+      state.loadedSources.catalog = {
+        fileName,
+        count: state.catalog.length,
+        sheetsCount: meta.sheetsCount || 1
+      };
+
+      const el = document.getElementById('statusCatalog');
+      el.className = state.catalog.length
+        ? 'text-xs text-emerald-700 font-medium pt-1'
+        : 'text-xs text-amber-700 font-medium pt-1';
+      el.textContent = `Wczytano pozycji: ${state.catalog.length}${fileName ? ` | plik: ${fileName}${extraNote}` : ''}`;
+
+      detectTags();
+      renderResults();
+    }
+
+    function applyCheckRows(rows, fileName = '', extraNote = '', meta = {}) {
+      state.checkList = rows.map(r => ({
+        spi: String(r[0] ?? '').trim(),
+        title: String(r[1] ?? '').trim(),
+        mh: String(r[2] ?? '').trim()
+      })).filter(x => x.spi || x.title || x.mh);
+
+      state.loadedSources.check = {
+        fileName,
+        count: state.checkList.length,
+        sheetsCount: meta.sheetsCount || 1
+      };
+
+      const el = document.getElementById('statusCheck');
+      el.className = state.checkList.length
+        ? 'text-xs text-emerald-700 font-medium pt-1'
+        : 'text-xs text-amber-700 font-medium pt-1';
+      el.textContent = `Wczytano pozycji: ${state.checkList.length}${fileName ? ` | plik: ${fileName}${extraNote}` : ''}`;
+
+      renderResults();
+    }
+
+    function applyCompsRows(rows, fileName = '', extraNote = '', meta = {}) {
+      state.compositions = rows.map(r => ({
+        name: String(r[0] ?? '').trim(),
+        reqAudio: parseList(r[1]).map(s => s.toUpperCase()),
+        reqSubs: parseList(r[2]).map(s => s.toUpperCase())
+      })).filter(c => c.name);
+
+      state.selectedComps = new Set(state.compositions.map(c => c.name));
+      state.loadedSources.comps = {
+        fileName,
+        count: state.compositions.length,
+        sheetsCount: meta.sheetsCount || 1
+      };
+
+      const el = document.getElementById('statusComps');
+      el.className = state.compositions.length
+        ? 'text-xs text-emerald-700 font-medium pt-1'
+        : 'text-
