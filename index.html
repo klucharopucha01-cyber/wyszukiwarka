@@ -109,11 +109,6 @@
     button:disabled { opacity: 0.4; cursor: not-allowed; }
   </style>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-  <script>
-    if (typeof XLSX === 'undefined') {
-      document.write('<script src="https://unpkg.com/xlsx@0.18.5/dist/xlsx.full.min.js"><\/script>');
-    }
-  </script>
 </head>
 <body class="bg-slate-100 text-slate-900 min-h-screen">
   <div class="max-w-7xl mx-auto p-6 space-y-6">
@@ -198,7 +193,6 @@
         <h2 class="font-semibold text-base">Wyniki analizy</h2>
         <div class="flex flex-wrap items-center gap-3 text-xs text-slate-600">
           <span id="possibleCountSummary" class="font-semibold text-emerald-700">Możliwe kompozycje: 0</span>
-          <span id="filesCountSummary" class="text-slate-600">Wczytane pliki: 0/3 (arkusze: 0)</span>
           <span id="resultSummary" class="text-slate-500">Brak danych do wyświetlenia</span>
         </div>
       </div>
@@ -239,11 +233,6 @@
       compositions: [],
       selectedComps: new Set(),
       allowedTags: { audio: {}, subs: {} },
-      loadedSources: {
-        catalog: null,
-        check: null,
-        comps: null
-      },
       lastExportRows: []
     };
 
@@ -363,359 +352,45 @@
       });
     }
 
-    function decodeBufferText(buffer) {
-      const bytes = new Uint8Array(buffer);
-      try {
-        return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-      } catch (_) {
-        return new TextDecoder('windows-1250', { fatal: false }).decode(bytes);
-      }
-    }
-
-    function colRefToIndex(ref) {
-      const letters = String(ref || '').replace(/[^A-Za-z]/g, '').toUpperCase();
-      let idx = 0;
-      for (let i = 0; i < letters.length; i++) {
-        idx = idx * 26 + (letters.charCodeAt(i) - 64);
-      }
-      return Math.max(0, idx - 1);
-    }
-
-    function decodeXmlEntities(str) {
-      return String(str || '')
-        .replace(/&amp;/g, '&')
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .replace(/&quot;/g, '"')
-        .replace(/&apos;/g, "'")
-        .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-        .replace(/&#x([0-9A-Fa-f]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
-    }
-
-    function extractXmlTagBlocks(xml, tagName) {
-      const blocks = [];
-      const openPrefix = `<${tagName}`;
-      const closeTag = `</${tagName}>`;
-      let pos = 0;
-
-      while (pos < xml.length) {
-        const start = xml.indexOf(openPrefix, pos);
-        if (start === -1) break;
-        const afterOpen = xml.charAt(start + openPrefix.length);
-        if (afterOpen && !/[\s/>]/.test(afterOpen)) {
-          pos = start + openPrefix.length;
-          continue;
-        }
-        const tagEnd = xml.indexOf('>', start);
-        if (tagEnd === -1) break;
-        if (xml.charAt(tagEnd - 1) === '/') {
-          blocks.push(xml.slice(start, tagEnd + 1));
-          pos = tagEnd + 1;
-          continue;
-        }
-        const end = xml.indexOf(closeTag, tagEnd + 1);
-        if (end === -1) break;
-        blocks.push(xml.slice(start, end + closeTag.length));
-        pos = end + closeTag.length;
-      }
-
-      return blocks;
-    }
-
-    async function inflateRawDeflate(bytes) {
-      if (typeof DecompressionStream !== 'undefined') {
-        const ds = new DecompressionStream('deflate-raw');
-        const writer = ds.writable.getWriter();
-        writer.write(bytes);
-        writer.close();
-        const buf = await new Response(ds.readable).arrayBuffer();
-        return new Uint8Array(buf);
-      }
-      throw new Error('Przeglądarka nie obsługuje DecompressionStream');
-    }
-
-    async function extractZipEntries(buffer) {
-      const view = new DataView(buffer);
-      const bytes = new Uint8Array(buffer);
-      let eocdOffset = -1;
-      for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
-        if (view.getUint32(i, true) === 0x06054b50) {
-          eocdOffset = i;
-          break;
-        }
-      }
-      if (eocdOffset < 0) {
-        throw new Error('Nieprawidłowy format pliku ZIP/XLSX');
-      }
-
-      const totalEntries = view.getUint16(eocdOffset + 10, true);
-      const cdOffset = view.getUint32(eocdOffset + 16, true);
-      const decoder = new TextDecoder('utf-8');
-      const entries = new Map();
-      let ptr = cdOffset;
-
-      for (let i = 0; i < totalEntries; i++) {
-        if (view.getUint32(ptr, true) !== 0x02014b50) break;
-        const method = view.getUint16(ptr + 10, true);
-        const compSize = view.getUint32(ptr + 20, true);
-        const nameLen = view.getUint16(ptr + 28, true);
-        const extraLen = view.getUint16(ptr + 30, true);
-        const commentLen = view.getUint16(ptr + 32, true);
-        const localHeaderOffset = view.getUint32(ptr + 42, true);
-        const name = decoder.decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen));
-
-        const localNameLen = view.getUint16(localHeaderOffset + 26, true);
-        const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
-        const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-        const rawSlice = bytes.subarray(dataStart, dataStart + compSize);
-
-        let contentBytes;
-        if (method === 0) {
-          contentBytes = rawSlice;
-        } else if (method === 8) {
-          contentBytes = await inflateRawDeflate(rawSlice);
-        } else {
-          contentBytes = new Uint8Array(0);
-        }
-
-        entries.set(name.replace(/^\//, ''), contentBytes);
-        ptr += 46 + nameLen + extraLen + commentLen;
-      }
-
-      return entries;
-    }
-
-    async function parseXlsxWithoutLibrary(buffer) {
-      const entries = await extractZipEntries(buffer);
-      const decoder = new TextDecoder('utf-8');
-      const sharedStrings = [];
-
-      const ssBytes = entries.get('xl/sharedStrings.xml');
-      if (ssBytes && ssBytes.length) {
-        const ssXml = decoder.decode(ssBytes);
-        const siBlocks = extractXmlTagBlocks(ssXml, 'si');
-        for (let i = 0; i < siBlocks.length; i++) {
-          const tBlocks = extractXmlTagBlocks(siBlocks[i], 't');
-          const text = tBlocks.map(t => decodeXmlEntities(t.replace(/<[^>]+>/g, ''))).join('');
-          sharedStrings.push(text);
-        }
-      }
-
-      const sheetEntries = Array.from(entries.keys())
-        .filter(k => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k))
-        .sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0]));
-
-      const allRows = [];
-      let activeSheetsCount = 0;
-
-      for (let sIdx = 0; sIdx < sheetEntries.length; sIdx++) {
-        const xml = decoder.decode(entries.get(sheetEntries[sIdx]));
-        const rowBlocks = extractXmlTagBlocks(xml, 'row');
-        const sheetRows = [];
-
-        for (let rIdx = 0; rIdx < rowBlocks.length; rIdx++) {
-          const cellBlocks = extractXmlTagBlocks(rowBlocks[rIdx], 'c');
-          const cells = [];
-
-          for (let cIdx = 0; cIdx < cellBlocks.length; cIdx++) {
-            const cXml = cellBlocks[cIdx];
-            const closeOpenIdx = cXml.indexOf('>');
-            const openTag = closeOpenIdx >= 0 ? cXml.slice(0, closeOpenIdx + 1) : '';
-            const refMatch = openTag.match(/\br="([A-Za-z0-9]+)"/);
-            const colIdx = refMatch ? colRefToIndex(refMatch[1]) : cIdx;
-            const typeMatch = openTag.match(/\bt="([^"]+)"/);
-            const cType = typeMatch ? typeMatch[1] : '';
-
-            let val = '';
-            if (cType === 'inlineStr') {
-              const tBlocks = extractXmlTagBlocks(cXml, 't');
-              val = tBlocks.map(t => decodeXmlEntities(t.replace(/<[^>]+>/g, ''))).join('');
-            } else {
-              const vBlocks = extractXmlTagBlocks(cXml, 'v');
-              if (vBlocks.length) {
-                const rawV = decodeXmlEntities(vBlocks[0].replace(/<[^>]+>/g, '').trim());
-                if (cType === 's') {
-                  val = sharedStrings[Number(rawV)] ?? '';
-                } else if (cType === 'b') {
-                  val = rawV === '1' ? 'TRUE' : 'FALSE';
-                } else {
-                  val = rawV;
-                }
-              }
-            }
-            cells[colIdx] = String(val ?? '').trim();
-          }
-
-          if (cells.some(v => v !== '')) {
-            sheetRows.push(cells.map(v => v ?? ''));
-          }
-        }
-
-        const cleanRows = filterHeaderAndEmpty(sheetRows);
-        if (cleanRows.length > 0) {
-          activeSheetsCount++;
-          for (let k = 0; k < cleanRows.length; k++) {
-            allRows.push(cleanRows[k]);
-          }
-        }
-      }
-
-      return {
-        rows: allRows,
-        sheetName: activeSheetsCount > 0 ? `Arkusz 1..${activeSheetsCount}` : 'Arkusz 1',
-        totalSheets: Math.max(1, sheetEntries.length),
-        activeSheetsCount: Math.max(1, activeSheetsCount)
-      };
-    }
-
-    function extractRowsFromWorkbook(wb) {
-      const sheetNames = wb.SheetNames || [];
-      const allRows = [];
-      const activeSheets = [];
-
-      for (const name of sheetNames) {
-        const ws = wb.Sheets[name];
-        if (!ws) continue;
-        const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', blankrows: false });
-        const cleanRows = filterHeaderAndEmpty(rows);
-        if (cleanRows.length > 0) {
-          activeSheets.push(name);
-          for (let i = 0; i < cleanRows.length; i++) {
-            allRows.push(cleanRows[i]);
-          }
-        }
-      }
-
-      return {
-        rows: allRows,
-        sheetName: activeSheets.join(', ') || sheetNames[0] || '',
-        totalSheets: sheetNames.length,
-        activeSheetsCount: activeSheets.length
-      };
-    }
-
     function readSheetFile(file, statusId, onSuccess) {
       const statusEl = document.getElementById(statusId);
       statusEl.className = 'text-xs text-slate-500 pt-1';
-      statusEl.textContent = `Wczytywanie pliku: ${file.name}...`;
+      statusEl.textContent = `Wczytywanie: ${file.name}...`;
 
-      const fileNameLower = file.name.toLowerCase();
-      const isCsvLike = fileNameLower.endsWith('.csv') || fileNameLower.endsWith('.txt') || fileNameLower.endsWith('.tsv');
-      const isZipExcel = fileNameLower.endsWith('.xlsx') || fileNameLower.endsWith('.xlsm');
+      const isCsvLike = /\.(csv|txt|tsv)$/i.test(file.name);
 
-      const handleBuffer = async buffer => {
-        if (!buffer || buffer.byteLength === 0) {
-          throw new Error('Plik jest pusty');
-        }
-
-        if (!isCsvLike && typeof XLSX !== 'undefined') {
+      if (isCsvLike || typeof XLSX === 'undefined') {
+        const reader = new FileReader();
+        reader.onload = e => {
           try {
-            const data = new Uint8Array(buffer);
-            let wb = null;
-            try {
-              wb = XLSX.read(data, { type: 'array', cellText: true, cellDates: false });
-            } catch (_) {
-              const binaryStr = Array.from(data, b => String.fromCharCode(b)).join('');
-              wb = XLSX.read(binaryStr, { type: 'binary', cellText: true, cellDates: false });
-            }
-
-            if (wb) {
-              const info = extractRowsFromWorkbook(wb);
-              if (info.rows.length > 0) {
-                const sheetMeta = info.totalSheets > 1
-                  ? ` [arkusze z danymi: ${info.activeSheetsCount}/${info.totalSheets}: ${info.sheetName}]`
-                  : (info.sheetName ? ` [arkusz: ${info.sheetName}]` : '');
-                onSuccess(info.rows, file.name, sheetMeta, {
-                  sheetsCount: info.activeSheetsCount || 1,
-                  totalSheets: info.totalSheets || 1
-                });
-                return;
-              }
-            }
-          } catch (_) {}
-        }
-
-        if (isZipExcel) {
-          const info = await parseXlsxWithoutLibrary(buffer);
-          if (info.rows.length > 0) {
-            const sheetMeta = info.totalSheets > 1
-              ? ` [arkusze z danymi: ${info.activeSheetsCount}/${info.totalSheets}]`
-              : ` [arkusz: ${info.sheetName}]`;
-            onSuccess(info.rows, file.name, sheetMeta, {
-              sheetsCount: info.activeSheetsCount || 1,
-              totalSheets: info.totalSheets || 1
-            });
-            return;
+            const rawRows = parseDelimitedText(String(e.target.result || ''));
+            const cleanRows = filterHeaderAndEmpty(rawRows);
+            onSuccess(cleanRows, file.name);
+          } catch (err) {
+            statusEl.className = 'text-xs text-rose-600 font-medium pt-1';
+            statusEl.textContent = `Błąd wczytywania ${file.name}: ${err.message}`;
           }
-        }
-
-        const text = decodeBufferText(buffer);
-        const rawRows = parseDelimitedText(text);
-        const cleanRows = filterHeaderAndEmpty(rawRows);
-        if (cleanRows.length > 0) {
-          onSuccess(cleanRows, file.name, isCsvLike ? ' [CSV/TXT]' : ' [odczyt tekstowy]', {
-            sheetsCount: 1,
-            totalSheets: 1
-          });
-          return;
-        }
-
-        throw new Error('Nie znaleziono wierszy danych w pliku');
-      };
+        };
+        reader.readAsText(file, 'UTF-8');
+        return;
+      }
 
       const reader = new FileReader();
-      reader.onerror = () => {
-        statusEl.className = 'text-xs text-rose-600 font-medium pt-1';
-        statusEl.textContent = `Błąd odczytu pliku: ${file.name}`;
-      };
-
-      reader.onload = async e => {
+      reader.onload = e => {
         try {
-          await handleBuffer(e.target.result);
+          const data = new Uint8Array(e.target.result);
+          const wb = XLSX.read(data, { type: 'array' });
+          const firstSheet = wb.SheetNames[0];
+          const ws = wb.Sheets[firstSheet];
+          const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+          const cleanRows = filterHeaderAndEmpty(rows);
+          onSuccess(cleanRows, file.name, firstSheet ? ` [${firstSheet}]` : '');
         } catch (err) {
           statusEl.className = 'text-xs text-rose-600 font-medium pt-1';
-          statusEl.textContent = `Błąd wczytywania ${file.name}: ${err && err.message ? err.message : 'nieznany błąd'}`;
+          statusEl.textContent = `Błąd wczytywania ${file.name}: ${err.message}`;
         }
       };
-
       reader.readAsArrayBuffer(file);
-    }
-
-    function updateFilesSummary() {
-      const el = document.getElementById('filesCountSummary');
-      if (!el) return;
-      const entries = Object.values(state.loadedSources).filter(Boolean);
-      const filesCount = entries.length;
-      const sheetsCount = entries.reduce((sum, item) => sum + (item.sheetsCount || 1), 0);
-      el.textContent = `Wczytane pliki: ${filesCount}/3 (arkusze z danymi: ${sheetsCount})`;
-    }
-
-    function bindTagContainersOnce() {
-      const audioEl = document.getElementById('audioTagsList');
-      const subsEl = document.getElementById('subTagsList');
-
-      const handleTagChange = (container, type, e) => {
-        const cb = e.target;
-        if (!cb || cb.type !== 'checkbox') return;
-        const name = cb.dataset.tagName;
-        if (!name) return;
-        state.allowedTags[type][name] = cb.checked;
-        const label = cb.closest('label');
-        const stateSpan = label ? label.querySelector('.tag-state-label') : null;
-        if (stateSpan) {
-          stateSpan.textContent = cb.checked ? 'uwzględniany' : 'pomijany';
-        }
-        renderResults();
-      };
-
-      if (audioEl && !audioEl.dataset.bound) {
-        audioEl.dataset.bound = '1';
-        audioEl.addEventListener('change', e => handleTagChange(audioEl, 'audio', e));
-      }
-      if (subsEl && !subsEl.dataset.bound) {
-        subsEl.dataset.bound = '1';
-        subsEl.addEventListener('change', e => handleTagChange(subsEl, 'subs', e));
-      }
     }
 
     function detectTags() {
@@ -743,8 +418,6 @@
     }
 
     function renderTagsUI() {
-      bindTagContainersOnce();
-
       const renderGroup = (containerId, type, tagsSet) => {
         const el = document.getElementById(containerId);
         const tags = Array.from(tagsSet);
@@ -758,10 +431,20 @@
             <label class="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" data-tag-type="${escapeHtml(type)}" data-tag-name="${escapeHtml(tag)}" ${checked ? 'checked' : ''} />
               <span class="font-mono text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-800">(${escapeHtml(tag)})</span>
-              <span class="tag-state-label text-xs text-slate-500">${checked ? 'uwzględniany' : 'pomijany'}</span>
+              <span class="text-xs text-slate-500">${checked ? 'uwzględniany' : 'pomijany'}</span>
             </label>
           `;
         }).join('');
+
+        el.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+          cb.onchange = e => {
+            const t = e.target.dataset.tagType;
+            const name = e.target.dataset.tagName;
+            state.allowedTags[t][name] = e.target.checked;
+            renderTagsUI();
+            renderResults();
+          };
+        });
       };
 
       const audioSet = new Set();
@@ -865,7 +548,7 @@
       el.innerHTML = sections.join('');
 
       el.querySelectorAll('.comp-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
+        btn.onclick = () => {
           const idx = Number(btn.dataset.compIndex);
           const comp = state.compositions[idx];
           if (!comp) return;
@@ -873,11 +556,11 @@
           else state.selectedComps.add(comp.name);
           renderCompsSelector();
           renderResults();
-        });
+        };
       });
 
       el.querySelectorAll('[data-group-toggle]').forEach(btn => {
-        btn.addEventListener('click', () => {
+        btn.onclick = () => {
           const groupKey = btn.dataset.groupToggle;
           const groupItems = [];
           state.compositions.forEach(c => {
@@ -891,45 +574,23 @@
           });
           renderCompsSelector();
           renderResults();
-        });
+        };
       });
     }
 
     function getAvailableCodes(tokens, type) {
       const activeCodes = new Set();
-      const blockedByTag = new Map();
-
       tokens.forEach(t => {
-        if (!t.tag) {
+        if (!t.tag || state.allowedTags[type][t.tag]) {
           activeCodes.add(t.code);
-        } else if (state.allowedTags[type][t.tag]) {
-          activeCodes.add(t.code);
-        } else {
-          const list = blockedByTag.get(t.code) || [];
-          list.push(t.raw);
-          blockedByTag.set(t.code, list);
         }
       });
-
-      return { activeCodes, blockedByTag };
+      return activeCodes;
     }
 
-    function checkComposition(comp, audioInfo, subInfo) {
-      const missingAudio = [];
-      const missingSubs = [];
-
-      comp.reqAudio.forEach(code => {
-        if (!audioInfo.activeCodes.has(code)) {
-          missingAudio.push(code);
-        }
-      });
-
-      comp.reqSubs.forEach(code => {
-        if (!subInfo.activeCodes.has(code)) {
-          missingSubs.push(code);
-        }
-      });
-
+    function checkComposition(comp, activeAudio, activeSubs) {
+      const missingAudio = comp.reqAudio.filter(code => !activeAudio.has(code));
+      const missingSubs = comp.reqSubs.filter(code => !activeSubs.has(code));
       return {
         ok: missingAudio.length === 0 && missingSubs.length === 0,
         missingAudio,
@@ -976,21 +637,16 @@
       const possibleCountSummary = document.getElementById('possibleCountSummary');
       const btnExport = document.getElementById('btnExport');
 
-      updateFilesSummary();
-
       if (!state.checkList.length) {
         tbody.innerHTML = '<tr><td colspan="6" class="py-8 text-center text-slate-400">Wczytaj Arkusz 2 (Lista do sprawdzenia).</td></tr>';
         possibleCountSummary.textContent = 'Możliwe kompozycje: 0';
-        summary.textContent = state.catalog.length || state.compositions.length
-          ? `Katalog: ${state.catalog.length} | Kompozycje: ${state.compositions.length} | Brak listy do sprawdzenia`
-          : 'Brak danych do wyświetlenia';
+        summary.textContent = 'Brak danych do wyświetlenia';
         state.lastExportRows = [];
         btnExport.disabled = true;
         return;
       }
 
       let totalPossibleInstances = 0;
-      let matchedCount = 0;
       const exportRows = [];
 
       const htmlRows = state.checkList.map(row => {
@@ -1020,12 +676,11 @@
           `;
         }
 
-        matchedCount++;
-        const audioInfo = getAvailableCodes(cat.audioTokens, 'audio');
-        const subInfo = getAvailableCodes(cat.subTokens, 'subs');
+        const activeAudio = getAvailableCodes(cat.audioTokens, 'audio');
+        const activeSubs = getAvailableCodes(cat.subTokens, 'subs');
 
         const allPossibleComps = state.compositions
-          .filter(c => checkComposition(c, audioInfo, subInfo).ok)
+          .filter(c => checkComposition(c, activeAudio, activeSubs).ok)
           .map(c => c.name);
 
         totalPossibleInstances += allPossibleComps.length;
@@ -1035,20 +690,18 @@
         const selectedImpossibleParts = [];
         const selectedImpossiblePills = [];
 
-        if (chosenList.length) {
-          chosenList.forEach(compName => {
-            const comp = state.compositions.find(c => c.name === compName);
-            if (!comp) return;
-            const res = checkComposition(comp, audioInfo, subInfo);
-            if (res.ok) {
-              selectedPossibleNames.push(comp.name);
-            } else {
-              const reasonText = formatMissingSimple(res);
-              selectedImpossiblePills.push(renderCompPill(comp.name, false, reasonText));
-              selectedImpossibleParts.push(`${comp.name} - ${reasonText}`);
-            }
-          });
-        }
+        chosenList.forEach(compName => {
+          const comp = state.compositions.find(c => c.name === compName);
+          if (!comp) return;
+          const res = checkComposition(comp, activeAudio, activeSubs);
+          if (res.ok) {
+            selectedPossibleNames.push(comp.name);
+          } else {
+            const reasonText = formatMissingSimple(res);
+            selectedImpossiblePills.push(renderCompPill(comp.name, false, reasonText));
+            selectedImpossibleParts.push(`${comp.name} - ${reasonText}`);
+          }
+        });
 
         const selectedPossibleHtml = !chosenList.length
           ? '<span class="text-slate-400 text-xs">Nie zaznaczono kompozycji</span>'
@@ -1089,7 +742,7 @@
 
       tbody.innerHTML = htmlRows.join('');
       possibleCountSummary.textContent = `Możliwe kompozycje: ${totalPossibleInstances}`;
-      summary.textContent = `Sprawdzono pozycji: ${state.checkList.length} (w katalogu: ${matchedCount}) | Wybrano kompozycji: ${state.selectedComps.size}/${state.compositions.length}`;
+      summary.textContent = `Sprawdzono pozycji: ${state.checkList.length} | Wybrano kompozycji: ${state.selectedComps.size}`;
       state.lastExportRows = exportRows;
       btnExport.disabled = exportRows.length === 0;
     }
@@ -1113,7 +766,7 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
-    function applyCatalogRows(rows, fileName = '', extraNote = '', meta = {}) {
+    function applyCatalogRows(rows, fileName = '', extraNote = '') {
       state.catalog = rows.map(r => ({
         spi: String(r[0] ?? '').trim(),
         title: String(r[1] ?? '').trim(),
@@ -1122,45 +775,29 @@
         subTokens: parseList(r[4]).map(parseToken)
       })).filter(x => x.spi || x.title || x.mh);
 
-      state.loadedSources.catalog = {
-        fileName,
-        count: state.catalog.length,
-        sheetsCount: meta.sheetsCount || 1
-      };
-
       const el = document.getElementById('statusCatalog');
-      el.className = state.catalog.length
-        ? 'text-xs text-emerald-700 font-medium pt-1'
-        : 'text-xs text-amber-700 font-medium pt-1';
-      el.textContent = `Wczytano pozycji: ${state.catalog.length}${fileName ? ` | plik: ${fileName}${extraNote}` : ''}`;
+      el.className = 'text-xs text-emerald-700 font-medium pt-1';
+      el.textContent = `Wczytano pozycji: ${state.catalog.length}${fileName ? ` (${fileName}${extraNote})` : ''}`;
 
       detectTags();
       renderResults();
     }
 
-    function applyCheckRows(rows, fileName = '', extraNote = '', meta = {}) {
+    function applyCheckRows(rows, fileName = '', extraNote = '') {
       state.checkList = rows.map(r => ({
         spi: String(r[0] ?? '').trim(),
         title: String(r[1] ?? '').trim(),
         mh: String(r[2] ?? '').trim()
       })).filter(x => x.spi || x.title || x.mh);
 
-      state.loadedSources.check = {
-        fileName,
-        count: state.checkList.length,
-        sheetsCount: meta.sheetsCount || 1
-      };
-
       const el = document.getElementById('statusCheck');
-      el.className = state.checkList.length
-        ? 'text-xs text-emerald-700 font-medium pt-1'
-        : 'text-xs text-amber-700 font-medium pt-1';
-      el.textContent = `Wczytano pozycji: ${state.checkList.length}${fileName ? ` | plik: ${fileName}${extraNote}` : ''}`;
+      el.className = 'text-xs text-emerald-700 font-medium pt-1';
+      el.textContent = `Wczytano pozycji: ${state.checkList.length}${fileName ? ` (${fileName}${extraNote})` : ''}`;
 
       renderResults();
     }
 
-    function applyCompsRows(rows, fileName = '', extraNote = '', meta = {}) {
+    function applyCompsRows(rows, fileName = '', extraNote = '') {
       state.compositions = rows.map(r => ({
         name: String(r[0] ?? '').trim(),
         reqAudio: parseList(r[1]).map(s => s.toUpperCase()),
@@ -1168,82 +805,57 @@
       })).filter(c => c.name);
 
       state.selectedComps = new Set(state.compositions.map(c => c.name));
-      state.loadedSources.comps = {
-        fileName,
-        count: state.compositions.length,
-        sheetsCount: meta.sheetsCount || 1
-      };
 
       const el = document.getElementById('statusComps');
-      el.className = state.compositions.length
-        ? 'text-xs text-emerald-700 font-medium pt-1'
-        : 'text-xs text-amber-700 font-medium pt-1';
-      el.textContent = `Wczytano kompozycji: ${state.compositions.length}${fileName ? ` | plik: ${fileName}${extraNote}` : ''}`;
+      el.className = 'text-xs text-emerald-700 font-medium pt-1';
+      el.textContent = `Wczytano kompozycji: ${state.compositions.length}${fileName ? ` (${fileName}${extraNote})` : ''}`;
 
       renderCompsSelector();
       renderResults();
     }
 
-    function bindFileInput(inputId, statusId, callback) {
-      const input = document.getElementById(inputId);
-      const statusEl = document.getElementById(statusId);
-      if (!input) return;
+    document.getElementById('fileCatalog').onchange = e => {
+      const f = e.target.files[0];
+      if (f) readSheetFile(f, 'statusCatalog', applyCatalogRows);
+    };
 
-      const triggerRead = () => {
-        try {
-          const file = input.files && input.files[0] ? input.files[0] : null;
-          if (!file) return;
-          if (statusEl) {
-            statusEl.className = 'text-xs text-indigo-700 font-medium pt-1';
-            statusEl.textContent = `Wybrano plik: ${file.name} — wczytywanie...`;
-          }
-          readSheetFile(file, statusId, callback);
-        } catch (err) {
-          if (statusEl) {
-            statusEl.className = 'text-xs text-rose-600 font-medium pt-1';
-            statusEl.textContent = `Błąd wyboru pliku: ${err && err.message ? err.message : 'nieznany błąd'}`;
-          }
-        }
-      };
+    document.getElementById('fileCheck').onchange = e => {
+      const f = e.target.files[0];
+      if (f) readSheetFile(f, 'statusCheck', applyCheckRows);
+    };
 
-      input.addEventListener('change', triggerRead);
-    }
+    document.getElementById('fileComps').onchange = e => {
+      const f = e.target.files[0];
+      if (f) readSheetFile(f, 'statusComps', applyCompsRows);
+    };
 
-    try {
-      bindFileInput('fileCatalog', 'statusCatalog', applyCatalogRows);
-      bindFileInput('fileCheck', 'statusCheck', applyCheckRows);
-      bindFileInput('fileComps', 'statusComps', applyCompsRows);
-
-      document.getElementById('btnSelectAll').addEventListener('click', () => {
-        state.compositions.forEach(c => state.selectedComps.add(c.name));
-        renderCompsSelector();
-        renderResults();
-      });
-
-      document.getElementById('btnClearAll').addEventListener('click', () => {
-        state.selectedComps.clear();
-        renderCompsSelector();
-        renderResults();
-      });
-
-      document.getElementById('btnExport').addEventListener('click', () => {
-        if (!state.lastExportRows.length) return;
-        if (typeof XLSX !== 'undefined') {
-          try {
-            const ws = XLSX.utils.json_to_sheet(state.lastExportRows);
-            const wb = XLSX.utils.book_new();
-            XLSX.utils.book_append_sheet(wb, ws, 'Wyniki');
-            XLSX.writeFile(wb, 'wyniki_kompozycji.xlsx');
-            return;
-          } catch (_) {}
-        }
-        downloadCsvFallback(state.lastExportRows);
-      });
-
+    document.getElementById('btnSelectAll').onclick = () => {
+      state.compositions.forEach(c => state.selectedComps.add(c.name));
+      renderCompsSelector();
       renderResults();
-    } catch (initErr) {
-      document.getElementById('resultSummary').textContent = `Błąd inicjalizacji: ${initErr.message}`;
-    }
+    };
+
+    document.getElementById('btnClearAll').onclick = () => {
+      state.selectedComps.clear();
+      renderCompsSelector();
+      renderResults();
+    };
+
+    document.getElementById('btnExport').onclick = () => {
+      if (!state.lastExportRows.length) return;
+      if (typeof XLSX !== 'undefined') {
+        try {
+          const ws = XLSX.utils.json_to_sheet(state.lastExportRows);
+          const wb = XLSX.utils.book_new();
+          XLSX.utils.book_append_sheet(wb, ws, 'Wyniki');
+          XLSX.writeFile(wb, 'wyniki_kompozycji.xlsx');
+          return;
+        } catch (_) {}
+      }
+      downloadCsvFallback(state.lastExportRows);
+    };
+
+    renderResults();
   </script>
 </body>
 </html>
